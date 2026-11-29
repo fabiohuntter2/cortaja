@@ -87,7 +87,7 @@ let offs = [], total = 0, groups = [], zplan = [], visW = [];
 let curSeg = 0, curOut = 0, playing = false, exporting = false, dirty = true, pendingT = null;
 let sel = -1, selText = null, hist = [], hi = -1;
 let A = null, analysisP = null, thumbs = [], thumbN = 0, tileW = 30, segCanvases = [];
-let cfg = { model: 'bom', lang: 'portuguese', logo: { on: true, pos: 'tr', size: 0.3 } };
+let cfg = { model: 'bom', lang: 'portuguese', logo: { on: false, pos: 'tr', size: 0.3, src: 'tv' } };
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('cortaja') || '{}')); } catch (e) { }
 const saveCfg = () => { try { localStorage.setItem('cortaja', JSON.stringify(cfg)); } catch (e) { } };
 
@@ -506,7 +506,7 @@ function fitFont(c, txt, weight, size, maxW, fam = SANS) {
   while (f > 20 && c.measureText(txt).width > maxW) { f -= 2; c.font = `${weight} ${f}px ${fam}`; }
   return f;
 }
-const logoOff = (W, H) => { const L = cfg.logo; return L && L.on && marcaImg.naturalWidth ? Math.min(W, H) * (L.size * MARCA.fh / MARCA.fw + 0.02) : 0; };
+const logoOff = (W, H) => logoReady() ? logoSize(W, H)[1] + Math.min(W, H) * 0.02 : 0;
 function fxFade(o, t, inD = 0.25, outD = 0.3) { return clamp(Math.min((o - t.t0) / inD, (t.t1 - o) / outD), 0, 1); }
 
 /* zoom de empurrão do efeito "anel" */
@@ -1575,20 +1575,70 @@ function softBlur(b) {
 /* ---------- marca (logo animado no canto, em toda edição) ---------- */
 const MARCA = { fw: 260, fh: 153, n: 60, cols: 10, fps: 10 };
 const marcaImg = new Image(); marcaImg.onload = () => { dirty = true; }; marcaImg.src = 'marca.webp?v=1';
+/* marca própria do cliente: imagem guardada só neste celular */
+const ownLogo = new Image(); ownLogo.onload = () => { dirty = true; };
+try { const d = localStorage.getItem('cortaja-logo'); if (d) ownLogo.src = d; } catch (e) { }
+const useOwn = () => cfg.logo.src === 'own' && ownLogo.naturalWidth;
+function logoReady() { const L = cfg.logo; return !!(L && L.on && (useOwn() || (L.src !== 'own' && marcaImg.naturalWidth))); }
+function logoSize(W, H) {                       // largura e altura do logo na tela
+  const sm = Math.min(W, H), w = sm * cfg.logo.size;
+  if (useOwn()) { const r = ownLogo.naturalHeight / ownLogo.naturalWidth, h = Math.min(w * r, sm * 0.3); return [h / r, h]; }
+  return [w, w * MARCA.fh / MARCA.fw];
+}
 function drawLogo(c, W, H, o) {
-  const L = cfg.logo; if (!L || !L.on || !marcaImg.naturalWidth) return;
+  const L = cfg.logo; if (!logoReady()) return;
+  const sm = Math.min(W, H), [w, h] = logoSize(W, H), m = Math.max(sm * 0.035, frameInset(W, H) + sm * 0.015), x = L.pos === 'tl' ? m : W - w - m;
+  if (useOwn()) { c.save(); c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = sm * 0.012; c.drawImage(ownLogo, x, m, w, h); c.restore(); return; }
   const k = Math.floor(o * MARCA.fps) % MARCA.n, sx = (k % MARCA.cols) * MARCA.fw, sy = Math.floor(k / MARCA.cols) * MARCA.fh;
-  const sm = Math.min(W, H), w = sm * L.size, h = w * MARCA.fh / MARCA.fw, m = Math.max(sm * 0.035, frameInset(W, H) + sm * 0.015);
-  c.drawImage(marcaImg, sx, sy, MARCA.fw, MARCA.fh, L.pos === 'tl' ? m : W - w - m, m, w, h);
+  c.drawImage(marcaImg, sx, sy, MARCA.fw, MARCA.fh, x, m, w, h);
+}
+function shrinkLogo(file) {                     // mantém a transparência (PNG) e reduz para caber no celular
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, 600 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      res(c.toDataURL('image/png'));
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('imagem')); };
+    im.src = url;
+  });
+}
+function pickLogo() {
+  let inp = document.getElementById('logoFile');
+  if (!inp) { inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'logoFile'; inp.hidden = true; document.body.appendChild(inp);
+    inp.onchange = async () => {
+      const f = inp.files[0]; inp.value = ''; if (!f) return;
+      busy('Preparando a sua marca…');
+      try {
+        const d = await shrinkLogo(f);
+        try { localStorage.setItem('cortaja-logo', d); } catch (e) { idle(); return toast('A imagem é grande demais para guardar. Tente uma menor.', 5000); }
+        ownLogo.src = d; await ownLogo.decode().catch(() => { });
+        cfg.logo.src = 'own'; cfg.logo.on = true; saveCfg(); idle(); dirty = true; openMarca();
+        toast('Sua marca foi aplicada.', 3000);
+      } catch (e) { idle(); toast('Não consegui abrir essa imagem.'); }
+    }; }
+  inp.click();
 }
 function openMarca() {
   pause();
   const L = cfg.logo;
-  sheet('Marca', `<p>O logo da TV Huntter News aparece no canto de cima em todos os vídeos, inclusive no exportado.</p>
-    <div class="box">${L.on ? '<span class="ok">Ligada</span><button class="btn danger" id="lgT">Desligar</button>' : '<span>Desligada</span><button class="btn" id="lgT">Ligar</button>'}</div>
+  const hasOwn = !!ownLogo.naturalWidth;
+  sheet('Marca', `<p>Coloque o logo da sua empresa no canto de cima dos vídeos, inclusive no exportado. Você escolhe se aparece ou não.</p>
+    <div class="box">${L.on ? '<span class="ok">Aparecendo nos vídeos</span><button class="btn danger" id="lgT">Não mostrar</button>' : '<span>Não aparece</span><button class="btn" id="lgT">Mostrar</button>'}</div>
+    <p class="note">Qual marca</p>
+    <div class="row"><button class="chip${L.src === 'own' ? ' on' : ''}" data-ls="own">Minha marca</button><button class="chip${L.src !== 'own' ? ' on' : ''}" data-ls="tv">TV Huntter News</button></div>
+    ${L.src === 'own' ? (hasOwn ? `<div class="box"><img src="${ownLogo.src}" alt="" style="max-height:56px;max-width:55%;object-fit:contain"><button class="btn ghost" id="lgUp">Trocar</button></div>
+      <button class="chip" id="lgRm">Remover minha marca</button>`
+      : `<button class="btn wide" id="lgUp">Enviar o logo da minha empresa</button>
+      <p class="note">Use de preferência um PNG com fundo transparente. A imagem fica guardada só neste celular.</p>`) : ''}
     ${L.on ? `<div class="row">${[['tl', 'Canto esquerdo'], ['tr', 'Canto direito']].map(([k, n]) => `<button class="chip${L.pos === k ? ' on' : ''}" data-lp="${k}">${n}</button>`).join('')}</div>
     ${range('lgS', 'Tamanho', 0.15, 0.5, 0.01, L.size)}` : ''}`, b => {
-    b.querySelector('#lgT').onclick = () => { L.on = !L.on; saveCfg(); dirty = true; openMarca(); };
+    b.querySelector('#lgT').onclick = () => { if (!L.on && L.src === 'own' && !ownLogo.naturalWidth) return pickLogo(); L.on = !L.on; saveCfg(); dirty = true; openMarca(); };
+    on(b, '[data-ls]', 'click', el => { L.src = el.dataset.ls; if (L.src === 'own' && !ownLogo.naturalWidth) { saveCfg(); return pickLogo(); } saveCfg(); dirty = true; openMarca(); });
+    on(b, '#lgUp', 'click', () => pickLogo());
+    on(b, '#lgRm', 'click', () => { if (!confirm('Remover a sua marca deste celular?')) return; try { localStorage.removeItem('cortaja-logo'); } catch (e) { } ownLogo.removeAttribute('src'); L.src = 'tv'; L.on = false; saveCfg(); dirty = true; openMarca(); });
     on(b, '[data-lp]', 'click', el => { L.pos = el.dataset.lp; saveCfg(); dirty = true; openMarca(); });
     on(b, '#lgS', 'input', el => { L.size = +el.value; b.querySelector('#lgSV').textContent = el.value; dirty = true; });
     on(b, '#lgS', 'change', () => saveCfg());
@@ -2045,6 +2095,7 @@ async function exportVideo(q) {
   fastErr = '';
   closeSheet(); pause();
   try { await within(marcaImg.decode(), 5000); } catch (e) { }
+  if (ownLogo.src) { try { await within(ownLogo.decode(), 5000); } catch (e) { } }
   if (canFast()) {
     try { const r = await exportFast(q); if (r) showResult(r, 'mp4'); return; }
     catch (e) {
