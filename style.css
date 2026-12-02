@@ -45,6 +45,11 @@ header{display:flex;align-items:center;gap:8px;padding:6px 10px}
 
 /* timeline */
 #tlWrap{position:relative;height:126px;flex:none}
+#tlWrap.aud{height:162px}
+.abar{position:absolute;top:127px;height:30px;border-radius:7px;background:#f472b6;overflow:hidden;outline:2px solid transparent;outline-offset:-2px}
+.abar.sel{outline-color:#fff}
+.abar canvas{position:absolute;left:0;top:0;height:30px;pointer-events:none}
+.abar span{position:absolute;left:6px;top:2px;font-size:10px;font-weight:700;color:#3b0a24;white-space:nowrap;pointer-events:none;text-shadow:0 0 3px #f9a8d4}
 #tl{display:flex;height:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 #tl::-webkit-scrollbar{display:none}
 #tl .sp{flex:0 0 50%}

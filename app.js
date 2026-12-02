@@ -1297,19 +1297,19 @@ function schedAud(c, dests, from, until, base) {
     const b = audBuf[t.id]; if (!b) continue;
     const end = Math.min(t.t1, total), a0 = Math.max(t.t0, from), a1 = Math.min(end, until);
     if (a1 - a0 < 0.02) continue;
-    const off = clamp(t.off || 0, 0, Math.max(0, b.duration - 0.05)), L = b.duration - off;
+    const off = clamp(t.off || 0, 0, Math.max(0, b.duration - 0.05)), endS = audEnd(t), L = endS - off, lp = t.loop && L > 0.2;
     let at = off + (a0 - t.t0);
-    if (t.loop && L > 0.2) at = off + ((a0 - t.t0) % L);
-    else if (at >= b.duration) continue;
+    if (lp) at = off + ((a0 - t.t0 + (t.loopShift || 0)) % L);
+    else if (at >= endS - 0.01) continue;
     const src = c.createBufferSource(); src.buffer = b;
-    if (t.loop && L > 0.2) { src.loop = true; src.loopStart = off; src.loopEnd = b.duration; }
+    if (lp) { src.loop = true; src.loopStart = off; src.loopEnd = endS; }
     const g = c.createGain(); src.connect(g); dests.forEach(d => g.connect(d));
     // envelope: pontos de controle dentro do trecho
     const pts = [a0, t.t0 + (t.fi || 0), end - (t.fo || 0), a1].filter(p => p >= a0 && p <= a1).sort((p, q) => p - q);
     const st = base + (a0 - from);              // o áudio pode começar mais tarde que o ponto atual
     g.gain.setValueAtTime(audGain(t, pts[0]), st);
     for (const p of pts.slice(1)) g.gain.linearRampToValueAtTime(audGain(t, p), st + (p - a0));
-    src.start(st, at); src.stop(st + (a1 - a0));
+    src.start(st, at); src.stop(st + (lp ? a1 - a0 : Math.min(a1 - a0, endS - at)));
     nodes.push(src);
   }
   return nodes;
@@ -1350,44 +1350,146 @@ function openAudio(id) {
     return pickAudio(async ({ bytes, buf, name }) => {
       const nid = 'a' + Date.now(), t0 = curOut >= total - 0.5 ? 0 : curOut;
       const store = await saveAudBytes(nid, bytes); audBuf[nid] = buf;
-      const nt = { id: nid, kind: 'aud', text: '♪ ' + name, t0, t1: Math.min(total, t0 + buf.duration), off: 0, vol: 0.8, fi: 0.4, fo: 0.8, loop: false, store };
-      S.texts.push(nt); commit(); openAudio(nid);
+      const nt = { id: nid, kind: 'aud', text: '♪ ' + name, t0, t1: Math.min(total, t0 + buf.duration), off: 0, end: buf.duration, vol: 0.8, fi: 0.4, fo: 0.8, loop: false, store };
+      S.texts.push(nt); selText = nid; commit(); openAudio(nid);
       if (!store) toast('Áudio adicionado. Neste celular ele não fica salvo se o app fechar; exporte antes de sair.', 6000);
     });
   }
-  const b = audBuf[t.id], dur = b ? b.duration : 0;
-  if (!b) loadAud(t).then(x => { if (x) openAudio(t.id); });
-  sheet('Áudio', `<p class="note">${esc(t.text)}${dur ? ' · ' + fmtT(dur) : ''}</p>
-    ${b ? '' : '<p class="note">Carregando o áudio… Se não carregar, envie de novo com "Trocar áudio".</p>'}
-    ${range('auV', 'Volume do áudio', 0, 1, 0.05, t.vol == null ? 0.8 : t.vol)}
-    ${range('auW', 'Volume da voz do vídeo (vale para o vídeo todo)', 0, 1, 0.05, vidVol())}
-    ${dur > 1 ? range('auO', 'Começar o áudio a partir de (segundos)', 0, Math.max(0, Math.floor(dur - 1)), 0.5, t.off || 0) : ''}
-    <label class="tog">Entrar e sair suave<input type="checkbox" id="auF"${t.fi || t.fo ? ' checked' : ''}></label>
-    <label class="tog">Repetir até o fim do trecho<input type="checkbox" id="auL"${t.loop ? ' checked' : ''}></label>
+  selText = t.id; buildTimeline();
+  const b = audBuf[t.id];
+  if (!b) { loadAud(t).then(x => { if (x) openAudio(t.id); }); }
+  if (b && (curOut < t.t0 || curOut > Math.min(t.t1, total))) seekOut(t.t0 + 0.05);
+  const nn = v => String(v).replace('.', ',');
+  sheet('Editar áudio', `<p class="note">${esc(t.text)}${b ? ' · arquivo de ' + fmtT(b.duration) : ''}</p>
+    ${b ? `<p class="note" style="margin-bottom:4px">✂ Recorte: arraste as alças brancas para escolher o pedaço do áudio</p>
+      <canvas id="auWave" style="width:100%;height:84px;touch-action:none;border-radius:10px;background:#1a1420;display:block"></canvas>
+      <p class="note" id="auTr"></p>` : '<p class="note">Carregando o áudio… Se não carregar, envie de novo com "Trocar áudio".</p>'}
     <p class="note" id="auI"></p>
-    <div class="row"><button class="chip" id="auA">Começa na agulha</button><button class="chip" id="auB">Termina na agulha</button><button class="chip" id="auAll">Vídeo todo</button></div>
-    <button class="btn ghost wide" id="auP">▶ Ouvir com o vídeo</button>
+    <div class="row"><button class="chip" id="auSp">✂ Dividir na agulha</button><button class="chip" id="auCa">Apagar antes da agulha</button><button class="chip" id="auCb">Apagar depois da agulha</button></div>
+    <div class="row"><button class="chip" id="auM1">◀ 0,5 s</button><button class="chip" id="auMn">Mover para a agulha</button><button class="chip" id="auM2">0,5 s ▶</button></div>
+    ${range('auV', 'Volume do áudio', 0, 1.5, 0.05, t.vol == null ? 0.8 : t.vol)}
+    ${range('auFi', 'Entrada suave (segundos)', 0, 4, 0.1, t.fi || 0)}
+    ${range('auFo', 'Saída suave (segundos)', 0, 4, 0.1, t.fo || 0)}
+    ${range('auW', 'Volume da voz do vídeo (vale para o vídeo todo)', 0, 1, 0.05, vidVol())}
+    <label class="tog">Repetir o trecho até o fim do clipe<input type="checkbox" id="auL"${t.loop ? ' checked' : ''}></label>
+    <div class="row"><button class="chip" id="auAll">Esticar até o fim do vídeo</button><button class="chip" id="auDup">Duplicar</button></div>
+    <button class="btn wide" id="auP">▶ Ouvir este trecho</button>
     <button class="btn ghost wide" id="auSw">Trocar áudio</button>
     <button class="btn ghost wide" id="auNew">Adicionar outro áudio</button>
-    <button class="btn danger wide" id="auDel">Excluir áudio</button>`, bd => {
-    const info = () => bd.querySelector('#auI').textContent = `Toca de ${fmtT(t.t0)} até ${fmtT(Math.min(t.t1, total))}`; info();
+    <button class="btn danger wide" id="auDel">Excluir este áudio</button>`, bd => {
+    const info = () => bd.querySelector('#auI').textContent = `No vídeo: toca de ${fmtT(t.t0)} até ${fmtT(Math.min(t.t1, total))}`; info();
+    const len = () => Math.min(t.t1, total) - t.t0;
+    const redo = () => { commit(); openAudio(t.id); };
+    if (b) trimEditor(bd, t);
+    bd.querySelector('#auSp').onclick = () => { const n = splitAud(t, curOut); if (n) { selText = n.id; commit(); toast('Áudio dividido em dois. Toque em cada parte para editar ou excluir.', 4000); openAudio(n.id); } };
+    bd.querySelector('#auCa').onclick = () => {
+      if (curOut <= t.t0 + 0.1 || curOut >= Math.min(t.t1, total) - 0.1) return toast('Coloque a agulha em cima do áudio.');
+      const d = curOut - t.t0; if (!t.loop) t.off = (t.off || 0) + d; else t.loopShift = (t.loopShift || 0) + d;
+      t.t0 = curOut; redo();
+    };
+    bd.querySelector('#auCb').onclick = () => {
+      if (curOut <= t.t0 + 0.1 || curOut >= Math.min(t.t1, total) - 0.1) return toast('Coloque a agulha em cima do áudio.');
+      t.t1 = curOut; if (!t.loop) t.end = (t.off || 0) + len(); redo();
+    };
+    const move = to => { const L = len(); t.t0 = clamp(to, 0, Math.max(0, total - 0.2)); t.t1 = Math.min(total, t.t0 + L); redo(); };
+    bd.querySelector('#auM1').onclick = () => move(t.t0 - 0.5);
+    bd.querySelector('#auM2').onclick = () => move(t.t0 + 0.5);
+    bd.querySelector('#auMn').onclick = () => move(curOut);
     on(bd, '#auV', 'input', el => { t.vol = +el.value; bd.querySelector('#auVV').textContent = el.value; });
+    on(bd, '#auFi', 'input', el => { t.fi = +el.value; bd.querySelector('#auFiV').textContent = el.value; });
+    on(bd, '#auFo', 'input', el => { t.fo = +el.value; bd.querySelector('#auFoV').textContent = el.value; });
     on(bd, '#auW', 'input', el => { S.vidVol = +el.value; bd.querySelector('#auWV').textContent = el.value; if (gVid) gVid.gain.value = S.vidVol; });
-    on(bd, '#auO', 'input', el => { t.off = +el.value; bd.querySelector('#auOV').textContent = el.value; });
-    on(bd, '#auV,#auW,#auO', 'change', () => commit());
-    bd.querySelector('#auF').onchange = e => { t.fi = e.target.checked ? 0.4 : 0; t.fo = e.target.checked ? 0.8 : 0; commit(); };
-    bd.querySelector('#auL').onchange = e => { t.loop = e.target.checked; if (t.loop && b && t.t1 - t.t0 < (b.duration - (t.off || 0)) + 0.1) t.t1 = total; commit(); info(); };
-    bd.querySelector('#auA').onclick = () => { const len = t.t1 - t.t0; t.t0 = Math.min(curOut, total - 0.3); t.t1 = Math.min(total, t.t0 + len); commit(); info(); };
-    bd.querySelector('#auB').onclick = () => { if (curOut <= t.t0 + 0.3) return toast('Mova a agulha para depois do começo.'); t.t1 = curOut; commit(); info(); };
-    bd.querySelector('#auAll').onclick = () => { t.t0 = 0; t.t1 = total; if (b && b.duration - (t.off || 0) < total) t.loop = true; commit(); openAudio(t.id); };
+    on(bd, '#auV,#auFi,#auFo,#auW', 'change', () => commit());
+    bd.querySelector('#auL').onchange = e => { t.loop = e.target.checked; if (!t.loop) { delete t.loopShift; t.t1 = Math.min(t.t1, t.t0 + (audEnd(t) - (t.off || 0))); } redo(); };
+    bd.querySelector('#auAll').onclick = () => { t.t1 = total; if (b && audEnd(t) - (t.off || 0) < total - t.t0 - 0.1) t.loop = true; redo(); };
+    bd.querySelector('#auDup').onclick = () => {
+      const L = len(), nid = 'a' + Date.now(), n = { ...t, id: nid, t0: Math.min(t.t1, total - 0.3) };
+      n.t1 = Math.min(total, n.t0 + L); audBuf[nid] = audBuf[t.id]; audMem[nid] = audMem[t.id]; audPeaks[nid] = audPeaks[t.id];
+      S.texts.push(n); selText = nid; commit(); openAudio(nid);
+    };
     bd.querySelector('#auP').onclick = () => { closeSheet(); seekOut(Math.max(0, t.t0)); play(); };
     bd.querySelector('#auSw').onclick = () => pickAudio(async ({ bytes, buf, name }) => {
-      delete audBuf[t.id]; t.store = await saveAudBytes(t.id, bytes); audBuf[t.id] = buf; t.text = '♪ ' + name;
-      t.t1 = t.loop ? t.t1 : Math.min(total, t.t0 + buf.duration); t.off = 0; commit(); openAudio(t.id);
+      delete audBuf[t.id]; delete audPeaks[t.id]; t.store = await saveAudBytes(t.id, bytes); audBuf[t.id] = buf; t.text = '♪ ' + name;
+      t.off = 0; t.end = buf.duration; delete t.loopShift; if (!t.loop) t.t1 = Math.min(total, t.t0 + buf.duration); redo();
     });
-    bd.querySelector('#auNew').onclick = () => openAudio();
-    bd.querySelector('#auDel').onclick = () => { S.texts = S.texts.filter(x => x !== t); delete audBuf[t.id]; delete audMem[t.id]; commit(); closeSheet(); };
+    bd.querySelector('#auNew').onclick = () => { selText = null; openAudio(); };
+    bd.querySelector('#auDel').onclick = () => { S.texts = S.texts.filter(x => x !== t); selText = null; commit(); closeSheet(); };
   });
+}
+
+/* ---------- edição de áudio: forma de onda, recorte, dividir, mover ---------- */
+const audPeaks = {};
+function peaksOf(id) {                          // picos da forma de onda (2000 colunas) do arquivo inteiro
+  if (audPeaks[id]) return audPeaks[id];
+  const b = audBuf[id]; if (!b) return null;
+  const n = 2000, d = b.getChannelData(0), d2 = b.numberOfChannels > 1 ? b.getChannelData(1) : null, step = Math.max(1, Math.floor(d.length / n)), p = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let m = 0; const a = i * step, e = Math.min(d.length, a + step); for (let k = a; k < e; k += 4) { const v = Math.abs(d[k]) + (d2 ? Math.abs(d2[k]) : 0); if (v > m) m = v; } p[i] = d2 ? m / 2 : m; }
+  let mx = 0.0001; for (const v of p) if (v > mx) mx = v; for (let i = 0; i < n; i++) p[i] /= mx;
+  return (audPeaks[id] = p);
+}
+const audEnd = t => { const b = audBuf[t.id]; const D = b ? b.duration : (t.end || 0); return clamp(t.end || D, (t.off || 0) + 0.1, D || 1e9); };
+/* desenha a onda do trecho de origem [s0, s1] num canvas (com repetição se o clipe tocar em loop) */
+function drawWave(c, t, w, h, col) {
+  const k = c.getContext('2d'), b = audBuf[t.id], P = b && peaksOf(t.id);
+  k.clearRect(0, 0, w, h); if (!P) return;
+  const D = b.duration, off = t.off || 0, end = audEnd(t), L = end - off, len = Math.min(t.t1, total) - t.t0;
+  k.fillStyle = col;
+  for (let x = 0; x < w; x++) {
+    let s = (x / w) * len; if (t.loop) s = (s + (t.loopShift || 0)) % L; else if (s > L) break;
+    const i = Math.floor((off + s) / D * P.length), v = P[Math.min(P.length - 1, i)] || 0, hh = Math.max(1, v * h * 0.9);
+    k.fillRect(x, (h - hh) / 2, 1, hh);
+  }
+}
+function audLane(frag) {
+  const auds = S.texts.filter(t => t.kind === 'aud');
+  $('#tlWrap').classList.toggle('aud', auds.length > 0);
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  for (const t of auds) {
+    const w = Math.max(14, (Math.min(t.t1, total) - t.t0) * PPS), el = document.createElement('div');
+    el.className = 'abar' + (selText === t.id ? ' sel' : ''); el.dataset.id = t.id; el.style.left = t.t0 * PPS + 'px'; el.style.width = w + 'px';
+    const c = document.createElement('canvas'), cw = Math.min(w, 3000); c.width = Math.round(cw * dpr); c.height = Math.round(30 * dpr); c.style.width = w + 'px';
+    el.appendChild(c); const s = document.createElement('span'); s.textContent = t.text; el.appendChild(s); frag.appendChild(el);
+    const paint = () => drawWave(c, t, c.width, c.height, 'rgba(59,10,36,.55)');
+    if (audBuf[t.id]) paint(); else loadAud(t).then(b => { if (b) paint(); });
+  }
+}
+function splitAud(t, at) {                      // divide o clipe no instante "at" do vídeo
+  if (at <= t.t0 + 0.15 || at >= Math.min(t.t1, total) - 0.15) { toast('Coloque a agulha no meio do áudio para dividir.'); return null; }
+  const nid = 'a' + Date.now(), off = t.off || 0, end = audEnd(t), L = end - off;
+  let nOff = off + (at - t.t0); if (t.loop) nOff = off + ((at - t.t0) % L);
+  const n = { ...t, id: nid, t0: at, off: nOff, fi: 0.05, end };
+  if (t.loop) n.off = off, n.loopShift = nOff - off;     // no loop, a parte 2 continua de onde parou
+  audBuf[nid] = audBuf[t.id]; audMem[nid] = audMem[t.id]; audPeaks[nid] = audPeaks[t.id];
+  t.t1 = at; t.fo = Math.min(t.fo || 0, 0.05);
+  S.texts.splice(S.texts.indexOf(t) + 1, 0, n);
+  return n;
+}
+/* editor de recorte: duas alças sobre a onda do arquivo inteiro */
+function trimEditor(bd, t) {
+  const c = bd.querySelector('#auWave'); if (!c) return;
+  const b = audBuf[t.id], D = b.duration, dpr = Math.min(2, devicePixelRatio || 1);
+  const W = c.clientWidth || 320, H = 84; c.width = W * dpr; c.height = H * dpr;
+  const k = c.getContext('2d'), P = peaksOf(t.id);
+  const lbl = bd.querySelector('#auTr');
+  const paint = () => {
+    const off = t.off || 0, end = audEnd(t), x0 = off / D * W, x1 = end / D * W;
+    k.setTransform(dpr, 0, 0, dpr, 0, 0); k.clearRect(0, 0, W, H);
+    for (let x = 0; x < W; x++) { const v = P[Math.floor(x / W * P.length)] || 0, hh = Math.max(1, v * (H - 20)); k.fillStyle = x >= x0 && x <= x1 ? '#f472b6' : '#4b3a45'; k.fillRect(x, (H - hh) / 2, 1, hh); }
+    k.fillStyle = 'rgba(244,114,182,.12)'; k.fillRect(x0, 0, x1 - x0, H);
+    for (const x of [x0, x1]) { k.fillStyle = '#fff'; k.fillRect(x - 1.5, 0, 3, H); k.beginPath(); k.arc(x, H / 2, 9, 0, 7); k.fill(); k.fillStyle = '#f472b6'; k.beginPath(); k.arc(x, H / 2, 4, 0, 7); k.fill(); }
+    lbl.textContent = `Usando de ${fmtT(off)} até ${fmtT(end)} do áudio (${(end - off).toFixed(1).replace('.', ',')} s)`;
+  };
+  let drag = null;
+  const pos = e => { const r = c.getBoundingClientRect(); return clamp((e.clientX - r.left) / r.width, 0, 1) * D; };
+  c.onpointerdown = e => { const s = pos(e), off = t.off || 0, end = audEnd(t); drag = Math.abs(s - off) < Math.abs(s - end) ? 'a' : 'b'; try { c.setPointerCapture(e.pointerId); } catch (_) { } c.onpointermove(e); };
+  c.onpointermove = e => {
+    if (!drag) return; const s = pos(e);
+    if (drag === 'a') t.off = clamp(s, 0, audEnd(t) - 0.2); else t.end = clamp(s, (t.off || 0) + 0.2, D);
+    if (!t.loop) t.t1 = Math.min(total, t.t0 + (audEnd(t) - (t.off || 0)));
+    delete t.loopShift; paint(); buildTimeline();
+  };
+  c.onpointerup = c.onpointercancel = () => { if (drag) { drag = null; commit(); bd.querySelector("#auI").textContent = `No vídeo: toca de ${fmtT(t.t0)} até ${fmtT(Math.min(t.t1, total))}`; } };
+  paint();
 }
 
 /* ---------- molduras ---------- */
@@ -1896,7 +1998,9 @@ function buildTimeline() {
   tlc.style.width = Math.max(1, total * PPS) + 'px';
   tlc.innerHTML = ''; segCanvases = [];
   const dpr = Math.min(2, devicePixelRatio || 1), frag = document.createDocumentFragment();
+  audLane(frag);
   for (const t of S.texts) {
+    if (t.kind === 'aud') continue;
     const el = document.createElement('div'); el.className = 'tbar' + (t.kind === 'lt' ? ' lt' : t.kind === 'fx' ? ' fx' : t.kind === 'img' ? ' img' : t.kind === 'aud' ? ' aud' : ''); el.dataset.id = t.id; el.textContent = t.text.replace(/\n/g, ' ');
     el.style.left = t.t0 * PPS + 'px'; el.style.width = Math.max(14, (Math.min(t.t1, total) - t.t0) * PPS) + 'px'; frag.appendChild(el);
   }
@@ -1960,6 +2064,7 @@ tl.addEventListener('scroll', () => {
 tl.addEventListener('pointerdown', () => pause());
 tlc.addEventListener('click', e => {
   const tb = e.target.closest('.tbar'); if (tb) return openAny(tb.dataset.id);
+  const ab = e.target.closest('.abar'); if (ab) return openAudio(ab.dataset.id);
   if (e.target.closest('.cap')) return openCaps('edit');
   const sg = e.target.closest('.seg'); if (!sg) return;
   sel = sel === +sg.dataset.i ? -1 : +sg.dataset.i;
