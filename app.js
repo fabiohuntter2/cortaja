@@ -39,6 +39,7 @@ const ICON = {
   dividir: '<svg viewBox="0 0 24 24"><path d="M12 3v18M8 7H4v10h4M16 7h4v10h-4"/></svg>',
   moldura: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>',
   ia: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M12 7.5l1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z" fill="currentColor"/></svg>',
+  audio: '<svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>',
   imagem: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
   motion: '<svg viewBox="0 0 24 24"><path d="M4 17c3-8 6-8 8-4s5 4 8-4"/><circle cx="19" cy="6" r="1.6" fill="currentColor"/><path d="M3 21h18"/></svg>',
   tarja: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h12l2 3H3z" fill="currentColor"/><path d="M6 11h7"/></svg>',
@@ -47,7 +48,7 @@ const ICON = {
 };
 
 const TOOLS = [
-  ['ia', 'IA'], ['limpo', 'Corte limpo'], ['legendas', 'Legendas'], ['motion', 'Motion'], ['imagem', 'Imagem'], ['moldura', 'Moldura'], ['tarja', 'Tarjas'], ['texto', 'Texto'],
+  ['ia', 'IA'], ['limpo', 'Corte limpo'], ['legendas', 'Legendas'], ['motion', 'Motion'], ['imagem', 'Imagem'], ['audio', 'Áudio'], ['moldura', 'Moldura'], ['tarja', 'Tarjas'], ['texto', 'Texto'],
   ['trans', 'Transições'], ['marca', 'Marca'], ['zoom', 'Zoom'], ['pausas', 'Pausas'], ['dividir', 'Dividir'], ['excluir', 'Excluir'],
 ];
 const FORMATS = { orig: ['Original', 0], '9:16': ['9:16 Reels', 9 / 16], '4:5': ['4:5 Feed', 4 / 5], '1:1': ['1:1', 1], '16:9': ['16:9', 16 / 9] };
@@ -82,7 +83,7 @@ const S = {
   fmt: 'orig',
   frame: { on: false, style: 'jornal', color: '#e11d2a', text: '', tag: 'URGENTE' },
 };
-const SAVED = ['segs', 'words', 'texts', 'caps', 'zoom', 'fmt', 'frame'];
+const SAVED = ['segs', 'words', 'texts', 'caps', 'zoom', 'fmt', 'frame', 'vidVol'];
 let offs = [], total = 0, groups = [], zplan = [], visW = [];
 let curSeg = 0, curOut = 0, playing = false, exporting = false, dirty = true, pendingT = null;
 let sel = -1, selText = null, hist = [], hi = -1;
@@ -460,7 +461,7 @@ function drawTexts(c, W, H, o) {
     if (o < t.t0 || o >= t.t1) continue;
     if (t.kind === 'lt') { drawLT(c, W, H, o, t); continue; }
     if (t.kind === 'fx') { drawFX(c, W, H, o, t); continue; }
-    if (t.kind === 'img') continue;
+    if (t.kind === 'img' || t.kind === 'aud') continue;
     const fs = t.size * u, lines = t.text.split('\n'), lh = fs * 1.28;
     c.save(); c.font = `800 ${fs}px ${SANS}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineJoin = 'round';
     const a = Math.min(1, (o - t.t0) / 0.15), cx = t.x * W, cy = t.y * H;
@@ -1082,7 +1083,7 @@ let aiHist = [];          // conversa desta edição (para pedidos como "muda a 
 const r2 = v => Math.round(v * 10) / 10;
 function aiContext() {
   const tr = visW.length ? visW.map((v, i) => `${i}@${r2(v.o0)} ${v.text}`).join(' ') : '(sem transcrição: as legendas ainda não foram geradas)';
-  const items = S.texts.map(t => ({ id: t.id, tipo: t.kind === 'fx' ? 'efeito:' + t.fx : t.kind === 'lt' ? 'tarja' : t.kind === 'img' ? 'imagem:' + t.mode : 'texto', texto: t.text, linha2: t.sub, inicio: r2(t.t0), fim: r2(Math.min(t.t1, total)) }));
+  const items = S.texts.map(t => ({ id: t.id, tipo: t.kind === 'fx' ? 'efeito:' + t.fx : t.kind === 'lt' ? 'tarja' : t.kind === 'img' ? 'imagem:' + t.mode : t.kind === 'aud' ? 'audio' : 'texto', texto: t.text, linha2: t.sub, inicio: r2(t.t0), fim: r2(Math.min(t.t1, total)) }));
   return `DURAÇÃO DO VÍDEO EDITADO: ${r2(total)} s
 ESTADO ATUAL: ${JSON.stringify({ legendas: S.caps.on ? { estilo: S.caps.style, altura: S.caps.y, cor: S.caps.color } : 'desligadas', moldura: S.frame.on ? { estilo: S.frame.style, cor: S.frame.color, texto: S.frame.text, selo: S.frame.tag } : 'desligada', zoom: S.zoom.on, marca: cfg.logo.on ? cfg.logo.pos : 'desligada', cortes: S.segs.length, itens: items })}
 TRANSCRIÇÃO (índice@segundo palavra): ${tr}`;
@@ -1250,6 +1251,142 @@ function openAIKey() {
     ${cfg.aiKey ? '<button class="btn danger wide" id="akDel">Apagar a chave deste celular</button>' : ''}`, b => {
     b.querySelector('#akOk').onclick = () => { const k2 = b.querySelector('#akK').value.trim(); if (!/^sk-ant-/.test(k2)) return toast('A chave do Claude começa com "sk-ant-".'); cfg.aiKey = k2; cfg.aiModel = b.querySelector('#akM').value; saveCfg(); toast('Chave salva.'); openAI(); };
     const del = b.querySelector('#akDel'); if (del) del.onclick = () => { delete cfg.aiKey; saveCfg(); toast('Chave apagada.'); closeSheet(); };
+  });
+}
+
+/* ---------- áudios (MP3, WAV, M4A…): trilha, efeito ou locução por cima do vídeo ---------- */
+const audBuf = {}, audMem = {};          // AudioBuffer decodificado e bytes em memória, por id
+let audNodes = [], audT0 = 0, audFrom = 0;
+const hasAud = () => S.texts.some(t => t.kind === 'aud');
+const vidVol = () => (S.vidVol == null ? 1 : S.vidVol);
+async function audDir() { return navigator.storage && navigator.storage.getDirectory ? navigator.storage.getDirectory() : null; }
+async function saveAudBytes(id, bytes) {
+  audMem[id] = bytes;
+  try { const d = await audDir(); if (!d) return null; const nm = 'audio-' + id, fh = await d.getFileHandle(nm, { create: true });
+    if (!fh.createWritable) return null; const w = await fh.createWritable(); await w.write(bytes); await w.close(); return nm; } catch (e) { return null; }
+}
+async function loadAud(t) {
+  if (audBuf[t.id]) return audBuf[t.id];
+  let bytes = audMem[t.id];
+  if (!bytes && t.store) { try { const d = await audDir(); bytes = await (await (await d.getFileHandle(t.store)).getFile()).arrayBuffer(); audMem[t.id] = bytes; } catch (e) { } }
+  if (!bytes) return null;
+  const c = actx || new OfflineAudioContext(2, 1, 48000);
+  try { audBuf[t.id] = await c.decodeAudioData(bytes.slice(0)); } catch (e) { return null; }
+  return audBuf[t.id];
+}
+async function loadAllAud() {
+  const miss = [];
+  for (const t of S.texts) if (t.kind === 'aud' && !(await loadAud(t))) miss.push(t.text);
+  if (miss.length) toast('Não encontrei o áudio "' + miss[0] + '" neste celular. Toque nele na linha do tempo e envie de novo.', 6000);
+}
+function cleanAudFiles(keep) {
+  audDir().then(async d => { if (!d) return; for await (const nm of d.keys()) if (nm.startsWith('audio-') && !keep.has(nm)) { try { await d.removeEntry(nm); } catch (e) { } } }).catch(() => { });
+}
+/* volume do áudio no instante o (com entrada/saída suave) */
+function audGain(t, o) {
+  let v = t.vol == null ? 0.8 : t.vol;
+  if (t.fi > 0) v *= clamp((o - t.t0) / t.fi, 0, 1);
+  if (t.fo > 0) v *= clamp((Math.min(t.t1, total) - o) / t.fo, 0, 1);
+  return v;
+}
+/* agenda os áudios entre os instantes from e until do vídeo editado, começando em base (tempo do contexto) */
+function schedAud(c, dests, from, until, base) {
+  const nodes = [];
+  for (const t of S.texts) {
+    if (t.kind !== 'aud') continue;
+    const b = audBuf[t.id]; if (!b) continue;
+    const end = Math.min(t.t1, total), a0 = Math.max(t.t0, from), a1 = Math.min(end, until);
+    if (a1 - a0 < 0.02) continue;
+    const off = clamp(t.off || 0, 0, Math.max(0, b.duration - 0.05)), L = b.duration - off;
+    let at = off + (a0 - t.t0);
+    if (t.loop && L > 0.2) at = off + ((a0 - t.t0) % L);
+    else if (at >= b.duration) continue;
+    const src = c.createBufferSource(); src.buffer = b;
+    if (t.loop && L > 0.2) { src.loop = true; src.loopStart = off; src.loopEnd = b.duration; }
+    const g = c.createGain(); src.connect(g); dests.forEach(d => g.connect(d));
+    // envelope: pontos de controle dentro do trecho
+    const pts = [a0, t.t0 + (t.fi || 0), end - (t.fo || 0), a1].filter(p => p >= a0 && p <= a1).sort((p, q) => p - q);
+    const st = base + (a0 - from);              // o áudio pode começar mais tarde que o ponto atual
+    g.gain.setValueAtTime(audGain(t, pts[0]), st);
+    for (const p of pts.slice(1)) g.gain.linearRampToValueAtTime(audGain(t, p), st + (p - a0));
+    src.start(st, at); src.stop(st + (a1 - a0));
+    nodes.push(src);
+  }
+  return nodes;
+}
+function audStop() { for (const n of audNodes) { try { n.stop(); } catch (e) { } try { n.disconnect(); } catch (e) { } } audNodes = []; }
+function audStart(from, until = total) {
+  audStop(); if (!actx || !gOut) return;
+  if (gVid) gVid.gain.value = vidVol();
+  const now = actx.currentTime + 0.04;
+  audNodes = schedAud(actx, [gOut, gRec], from, until, now); audT0 = now; audFrom = from;
+}
+/* mistura offline para a exportação rápida: devolve um buffer do tamanho do vídeo editado */
+async function audMix(ch, sr) {
+  const N = Math.max(1, Math.ceil(total * sr)), oc = new OfflineAudioContext(ch, N, sr);
+  schedAud(oc, [oc.destination], 0, total, 0);
+  return oc.startRendering();
+}
+function pickAudio(cb) {
+  let inp = document.getElementById('audFile');
+  if (!inp) { inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'audio/*,.mp3,.wav,.m4a,.aac,.ogg,.opus,.flac'; inp.id = 'audFile'; inp.hidden = true; document.body.appendChild(inp);
+    inp.onchange = async () => {
+      const f = inp.files[0]; inp.value = ''; if (!f || !audPick) return;
+      if (f.size > 60e6) return toast('Esse áudio é grande demais (máx. 60 MB). Use um arquivo menor.', 5000);
+      busy('Preparando o áudio…');
+      try {
+        const bytes = await f.arrayBuffer(), c = actx || new OfflineAudioContext(2, 1, 48000);
+        const buf = await c.decodeAudioData(bytes.slice(0));
+        idle(); audPick({ bytes, buf, name: f.name.replace(/\.[^.]+$/, '') });
+      } catch (e) { idle(); toast('Não consegui ler esse áudio. Tente MP3 ou WAV.', 5000); }
+    }; }
+  audPick = cb; inp.click();
+}
+let audPick = null;
+function openAudio(id) {
+  pause();
+  let t = id && S.texts.find(x => x.id === id);
+  if (!t) {
+    return pickAudio(async ({ bytes, buf, name }) => {
+      const nid = 'a' + Date.now(), t0 = curOut >= total - 0.5 ? 0 : curOut;
+      const store = await saveAudBytes(nid, bytes); audBuf[nid] = buf;
+      const nt = { id: nid, kind: 'aud', text: '♪ ' + name, t0, t1: Math.min(total, t0 + buf.duration), off: 0, vol: 0.8, fi: 0.4, fo: 0.8, loop: false, store };
+      S.texts.push(nt); commit(); openAudio(nid);
+      if (!store) toast('Áudio adicionado. Neste celular ele não fica salvo se o app fechar; exporte antes de sair.', 6000);
+    });
+  }
+  const b = audBuf[t.id], dur = b ? b.duration : 0;
+  if (!b) loadAud(t).then(x => { if (x) openAudio(t.id); });
+  sheet('Áudio', `<p class="note">${esc(t.text)}${dur ? ' · ' + fmtT(dur) : ''}</p>
+    ${b ? '' : '<p class="note">Carregando o áudio… Se não carregar, envie de novo com "Trocar áudio".</p>'}
+    ${range('auV', 'Volume do áudio', 0, 1, 0.05, t.vol == null ? 0.8 : t.vol)}
+    ${range('auW', 'Volume da voz do vídeo (vale para o vídeo todo)', 0, 1, 0.05, vidVol())}
+    ${dur > 1 ? range('auO', 'Começar o áudio a partir de (segundos)', 0, Math.max(0, Math.floor(dur - 1)), 0.5, t.off || 0) : ''}
+    <label class="tog">Entrar e sair suave<input type="checkbox" id="auF"${t.fi || t.fo ? ' checked' : ''}></label>
+    <label class="tog">Repetir até o fim do trecho<input type="checkbox" id="auL"${t.loop ? ' checked' : ''}></label>
+    <p class="note" id="auI"></p>
+    <div class="row"><button class="chip" id="auA">Começa na agulha</button><button class="chip" id="auB">Termina na agulha</button><button class="chip" id="auAll">Vídeo todo</button></div>
+    <button class="btn ghost wide" id="auP">▶ Ouvir com o vídeo</button>
+    <button class="btn ghost wide" id="auSw">Trocar áudio</button>
+    <button class="btn ghost wide" id="auNew">Adicionar outro áudio</button>
+    <button class="btn danger wide" id="auDel">Excluir áudio</button>`, bd => {
+    const info = () => bd.querySelector('#auI').textContent = `Toca de ${fmtT(t.t0)} até ${fmtT(Math.min(t.t1, total))}`; info();
+    on(bd, '#auV', 'input', el => { t.vol = +el.value; bd.querySelector('#auVV').textContent = el.value; });
+    on(bd, '#auW', 'input', el => { S.vidVol = +el.value; bd.querySelector('#auWV').textContent = el.value; if (gVid) gVid.gain.value = S.vidVol; });
+    on(bd, '#auO', 'input', el => { t.off = +el.value; bd.querySelector('#auOV').textContent = el.value; });
+    on(bd, '#auV,#auW,#auO', 'change', () => commit());
+    bd.querySelector('#auF').onchange = e => { t.fi = e.target.checked ? 0.4 : 0; t.fo = e.target.checked ? 0.8 : 0; commit(); };
+    bd.querySelector('#auL').onchange = e => { t.loop = e.target.checked; if (t.loop && b && t.t1 - t.t0 < (b.duration - (t.off || 0)) + 0.1) t.t1 = total; commit(); info(); };
+    bd.querySelector('#auA').onclick = () => { const len = t.t1 - t.t0; t.t0 = Math.min(curOut, total - 0.3); t.t1 = Math.min(total, t.t0 + len); commit(); info(); };
+    bd.querySelector('#auB').onclick = () => { if (curOut <= t.t0 + 0.3) return toast('Mova a agulha para depois do começo.'); t.t1 = curOut; commit(); info(); };
+    bd.querySelector('#auAll').onclick = () => { t.t0 = 0; t.t1 = total; if (b && b.duration - (t.off || 0) < total) t.loop = true; commit(); openAudio(t.id); };
+    bd.querySelector('#auP').onclick = () => { closeSheet(); seekOut(Math.max(0, t.t0)); play(); };
+    bd.querySelector('#auSw').onclick = () => pickAudio(async ({ bytes, buf, name }) => {
+      delete audBuf[t.id]; t.store = await saveAudBytes(t.id, bytes); audBuf[t.id] = buf; t.text = '♪ ' + name;
+      t.t1 = t.loop ? t.t1 : Math.min(total, t.t0 + buf.duration); t.off = 0; commit(); openAudio(t.id);
+    });
+    bd.querySelector('#auNew').onclick = () => openAudio();
+    bd.querySelector('#auDel').onclick = () => { S.texts = S.texts.filter(x => x !== t); delete audBuf[t.id]; delete audMem[t.id]; commit(); closeSheet(); };
   });
 }
 
@@ -1690,16 +1827,17 @@ function draw(paint) {
 }
 
 /* ---------- reprodução ---------- */
-let actx, gOut, gRec, dest;
+let actx, gOut, gRec, dest, gVid;
 function audioInit() {
   try {
     if (!actx) {
       actx = new (window.AudioContext || window.webkitAudioContext)();
       gOut = actx.createGain(); gRec = actx.createGain(); dest = actx.createMediaStreamDestination();
-      gOut.connect(actx.destination); gRec.connect(dest);
-      for (const v of vids) { const src = actx.createMediaElementSource(v); src.connect(gOut); src.connect(gRec); }
+      gVid = actx.createGain(); gOut.connect(actx.destination); gRec.connect(dest); gVid.connect(gOut); gVid.connect(gRec);
+      for (const v of vids) { const src = actx.createMediaElementSource(v); src.connect(gVid); }
     }
     if (actx.state !== 'running') actx.resume();
+    gVid.gain.value = vidVol();
   } catch (e) { console.warn(e); }
 }
 function setPlayIcon() { $('#bPlay').innerHTML = playing ? ICON.pause : ICON.play; }
@@ -1709,13 +1847,14 @@ function play() {
   if (curOut >= total - 0.05) seekOut(0);
   if (pendingT != null) { video.currentTime = pendingT; pendingT = null; }
   playing = true; waitSwap = false; setPlayIcon();
-  video.play().catch(e => { playing = false; setPlayIcon(); toast('Não consegui reproduzir (' + (e && e.name || 'erro') + '). Toque de novo.'); });
+  video.play().catch(e => { playing = false; setPlayIcon(); audStop(); toast('Não consegui reproduzir (' + (e && e.name || 'erro') + '). Toque de novo.'); });
+  if (hasAud()) loadAllAud().then(() => { if (playing) audStart(curOut); });
   if (!blessed) {            // libera o segundo player dentro do toque do usuário
     blessed = true; const n = other(); n.muted = true;
     n.play().then(() => { n.pause(); n.muted = false; prepI = -1; if (playing) prepare(curSeg + 1); }).catch(() => { n.muted = false; });
   } else prepare(curSeg + 1);
 }
-function pause() { if (playing) { playing = false; waitSwap = false; vids.forEach(v => v.pause()); setPlayIcon(); } }
+function pause() { audStop(); if (playing) { playing = false; waitSwap = false; vids.forEach(v => v.pause()); setPlayIcon(); } }
 function seekOut(o, fromScroll) {
   o = clamp(o, 0, total);
   const r = outToSrc(o); curSeg = r.i; curOut = o; waitSwap = false;
@@ -1746,6 +1885,8 @@ function loop() {
       if (prepReady(nx)) { swap(); curSeg = nx; curOut = offs[nx]; waitSwap = false; video.play().catch(() => { }); prepare(nx + 1); }
       else if (prepI !== nx) prepare(nx);
     }
+    // mantém os áudios no compasso do vídeo (seek, troca de trecho)
+    if (hasAud() && actx) { const exp = audFrom + (actx.currentTime - audT0); if (!waitSwap && Math.abs(exp - curOut) > 0.3) audStart(curOut); }
     tl.scrollLeft = curOut * PPS; updateTime(); draw();
   } else if (dirty) { dirty = false; draw(); }
 }
@@ -1756,7 +1897,7 @@ function buildTimeline() {
   tlc.innerHTML = ''; segCanvases = [];
   const dpr = Math.min(2, devicePixelRatio || 1), frag = document.createDocumentFragment();
   for (const t of S.texts) {
-    const el = document.createElement('div'); el.className = 'tbar' + (t.kind === 'lt' ? ' lt' : t.kind === 'fx' ? ' fx' : t.kind === 'img' ? ' img' : ''); el.dataset.id = t.id; el.textContent = t.text.replace(/\n/g, ' ');
+    const el = document.createElement('div'); el.className = 'tbar' + (t.kind === 'lt' ? ' lt' : t.kind === 'fx' ? ' fx' : t.kind === 'img' ? ' img' : t.kind === 'aud' ? ' aud' : ''); el.dataset.id = t.id; el.textContent = t.text.replace(/\n/g, ' ');
     el.style.left = t.t0 * PPS + 'px'; el.style.width = Math.max(14, (Math.min(t.t1, total) - t.t0) * PPS) + 'px'; frag.appendChild(el);
   }
   if (S.caps.on) for (const g of groups) {
@@ -1966,7 +2107,7 @@ function openCaps(tab = 'style') {
   });
 }
 
-const openAny = id => { const t = S.texts.find(t => t.id === id); return t && t.kind === 'lt' ? openLT(id) : t && t.kind === 'fx' ? openMotion(id) : t && t.kind === 'img' ? openImg(id) : openText(id); };
+const openAny = id => { const t = S.texts.find(t => t.id === id); return t && t.kind === 'lt' ? openLT(id) : t && t.kind === 'fx' ? openMotion(id) : t && t.kind === 'img' ? openImg(id) : t && t.kind === 'aud' ? openAudio(id) : openText(id); };
 function openText(id) {
   pause();
   let t = S.texts.find(t => t.id === id);
@@ -2123,10 +2264,10 @@ async function exportFast(q) {
   if (MB.canEncodeVideo && !(await within(MB.canEncodeVideo('avc', { width: W, height: H, bitrate: br }), 15000))) throw new Error('codificação H.264 não suportada');
 
   // áudio: monta a trilha final já cortada, com micro-fades nos cortes para não estalar
-  let abOut = [], acodec = null;
+  let abOut = [], acodec = null, ch = 2, sr = 48000;
   try {
     const src = await new OfflineAudioContext(2, 1, 48000).decodeAudioData(await S.file.arrayBuffer());
-    const ch = Math.min(2, src.numberOfChannels), sr = src.sampleRate;
+    ch = Math.min(2, src.numberOfChannels); sr = src.sampleRate;
     acodec = await MB.getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: ch, sampleRate: sr });
     if (acodec) {
       const fade = Math.round(sr * 0.006);
@@ -2141,6 +2282,24 @@ async function exportFast(q) {
       }
     }
   } catch (e) { console.warn('vídeo sem áudio legível', e); abOut = []; }
+  // áudios extras (música, efeitos, locução) e volume da voz
+  if (hasAud() || vidVol() !== 1) {
+    try {
+      if (hasAud()) await loadAllAud();
+      if (!abOut.length) {                       // vídeo sem som: cria trilha em silêncio para receber a música
+        ch = 2; sr = 48000; acodec = await MB.getFirstEncodableAudioCodec(['aac', 'opus'], { numberOfChannels: ch, sampleRate: sr });
+        if (acodec && hasAud()) for (const g of S.segs) abOut.push(new AudioBuffer({ length: Math.max(1, Math.round((g.e - g.s) * sr)), numberOfChannels: ch, sampleRate: sr }));
+      }
+      const vv = vidVol(), mix = hasAud() && abOut.length ? await audMix(ch, sr) : null;
+      abOut.forEach((buf, i) => {
+        const a = Math.round(offs[i] * sr);
+        for (let c = 0; c < buf.numberOfChannels; c++) {
+          const d = buf.getChannelData(c), m = mix ? mix.getChannelData(Math.min(c, mix.numberOfChannels - 1)) : null;
+          for (let k = 0; k < d.length; k++) { let v = d[k] * vv; if (m) v += m[a + k] || 0; d[k] = v > 1 ? 1 : v < -1 ? -1 : v; }
+        }
+      });
+    } catch (e) { console.warn('mistura de áudio falhou', e); }
+  }
 
   const output = new MB.Output({ format: new MB.Mp4OutputFormat(), target: new MB.BufferTarget() });
   const vs = new MB.CanvasSource(cv, { codec: 'avc', bitrate: br, keyFrameInterval: 2 });
@@ -2194,6 +2353,8 @@ async function exportRealtime(q) {
   audioInit();
   if (!dest) return toast('Não consegui preparar o áudio para exportar.');
   try { await actx.resume(); } catch (e) { }
+  if (hasAud()) await loadAllAud();
+  gVid.gain.value = vidVol();
   const mime = pickMime();
   exporting = true; exCancel = false; selText = null; prepI = -1; waitSwap = false;
   sizeCanvas(q);
@@ -2217,6 +2378,7 @@ async function exportRealtime(q) {
       curSeg = i; curOut = offs[i]; draw();
       await within(video.play(), 10000);
       if (!started) { rec.start(); started = true; } else rec.resume();
+      audStart(offs[i], offs[i] + (g.e - g.s));
       prepare(i + 1);
       await new Promise((res, rej) => {
         let lastT = -1, lastAt = performance.now();
@@ -2232,11 +2394,11 @@ async function exportRealtime(q) {
         }; tick();
       });
       if (rec.state === 'recording') rec.pause();
-      video.pause();
+      audStop(); video.pause();
     }
     if (started) { if (rec.state === 'paused') rec.resume(); rec.stop(); await within(stopped, 15000); }
   } catch (e) { err = e; console.error(e); try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (_) { } }
-  vids.forEach(v => v.pause()); gOut.gain.value = 1; exporting = false; idle();
+  audStop(); vids.forEach(v => v.pause()); gOut.gain.value = 1; exporting = false; idle();
   try { wl && wl.release(); } catch (e) { }
   stream.getVideoTracks().forEach(t => t.stop());
   sizeCanvas(); seekOut(0);
@@ -2322,7 +2484,7 @@ async function loadInner(raw, proj) {
   if (!proj && resumeState) { proj = resumeState; resumeState = null; }   // vídeo escolhido de novo para continuar
   let file;
   if (proj && proj._fromStore) { file = raw; curOpfs = proj.opfs; }   // já é a cópia guardada no app
-  else file = await ownCopy(raw);
+  else { file = await ownCopy(raw); cleanAudFiles(new Set()); }
   vids.forEach(v => v.pause()); act = 0; video = vids[0]; prepI = -1; waitSwap = false;
   if (srcUrl) URL.revokeObjectURL(srcUrl);
   const url = srcUrl = URL.createObjectURL(file);
@@ -2334,6 +2496,7 @@ async function loadInner(raw, proj) {
   if (!isFinite(S.dur) || !S.vw) { idle(); return toast('Este arquivo não tem vídeo legível.', 5000); }
   S.segs = [{ s: 0, e: S.dur, tr: '' }]; S.words = null; S.texts = []; S.caps.on = false; S.zoom.on = false; S.fmt = 'orig';
   S.frame = { on: false, style: cfg.frStyle || 'jornal', color: cfg.frColor || '#e11d2a', text: '', tag: 'URGENTE' };
+  S.vidVol = 1;
   hist = []; hi = -1; sel = -1; curSeg = 0; curOut = 0; thumbs = []; thumbN = 0; playing = false; aiHist = [];
   let pos = 0;
   if (proj) {
@@ -2352,7 +2515,7 @@ async function loadInner(raw, proj) {
 $('#bPlay').innerHTML = ICON.play; $('#bUndo').innerHTML = ICON.undo; $('#bRedo').innerHTML = ICON.redo;
 $('#bHome').innerHTML = ICON.home; $('#shClose').innerHTML = ICON.close; $('#bMagic').innerHTML = ICON.magic;
 $('#tools').innerHTML = TOOLS.map(([k, n]) => `<button data-tool="${k}">${ICON[k]}<span>${n}</span></button>`).join('');
-const ACT = { limpo: openLimpo, pausas: openPausas, legendas: () => openCaps(), texto: () => openText(), trans: openTrans, zoom: openZoom, marca: openMarca, tarja: () => openLT(), moldura: openFrame, motion: () => openMotion(), imagem: () => openImg(), ia: openAI, dividir: splitHere, excluir: deleteSeg };
+const ACT = { limpo: openLimpo, pausas: openPausas, legendas: () => openCaps(), texto: () => openText(), trans: openTrans, zoom: openZoom, marca: openMarca, tarja: () => openLT(), moldura: openFrame, motion: () => openMotion(), imagem: () => openImg(), audio: () => openAudio(), ia: openAI, dividir: splitHere, excluir: deleteSeg };
 // mostra que a barra de ferramentas desliza para o lado
 function nudgeTools() { const t = $('#tools'); setTimeout(() => { t.scrollTo({ left: 140, behavior: 'smooth' }); setTimeout(() => t.scrollTo({ left: 0, behavior: 'smooth' }), 700); }, 900); }
 $('#tools').addEventListener('scroll', e => e.target.classList.toggle('end', e.target.scrollLeft + e.target.clientWidth >= e.target.scrollWidth - 4), { passive: true });
