@@ -123,3 +123,10 @@ textarea:focus,input[type=text]:focus{border-color:var(--acc)}
 .aiU{background:#2a2350;margin-left:18%}
 .aiA{background:#16202b;margin-right:18%}
 [data-tool=ia] svg{color:#a78bfa}
+
+.abar,.tbar{touch-action:none;cursor:grab}
+.abar::before,.abar::after,.tbar::before,.tbar::after{content:'';position:absolute;top:0;bottom:0;width:7px;background:rgba(255,255,255,.55);pointer-events:none}
+.abar::before,.tbar::before{left:0;border-radius:5px 0 0 5px}.abar::after,.tbar::after{right:0;border-radius:0 5px 5px 0}
+.abar.drag,.tbar.drag{outline:2px solid #fff;outline-offset:-2px;opacity:.9;overflow:visible;z-index:5}
+.abar.drag[data-tip]::after,.tbar.drag[data-tip]::after{content:attr(data-tip);width:auto;right:auto;left:50%;top:-22px;bottom:auto;transform:translateX(-50%);background:#fff;color:#111;font:700 11px/18px system-ui;padding:0 6px;border-radius:6px;white-space:nowrap}
+.tbar{padding:0 9px}

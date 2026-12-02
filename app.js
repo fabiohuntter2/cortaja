@@ -1366,6 +1366,8 @@ function openAudio(id) {
       <p class="note" id="auTr"></p>` : '<p class="note">Carregando o áudio… Se não carregar, envie de novo com "Trocar áudio".</p>'}
     <p class="note" id="auI"></p>
     <div class="row"><button class="chip" id="auSp">✂ Dividir na agulha</button><button class="chip" id="auCa">Apagar antes da agulha</button><button class="chip" id="auCb">Apagar depois da agulha</button></div>
+    <p class="note">Dica: na faixa rosa da linha do tempo, arraste o bloco para mover e puxe as pontas para encurtar ou aumentar.</p>
+    <div class="row"><button class="chip" id="auJp">⇤ Colar no áudio anterior</button><button class="chip" id="auJn">Emendar com o próximo ⇥</button></div>
     <div class="row"><button class="chip" id="auM1">◀ 0,5 s</button><button class="chip" id="auMn">Mover para a agulha</button><button class="chip" id="auM2">0,5 s ▶</button></div>
     ${range('auV', 'Volume do áudio', 0, 1.5, 0.05, t.vol == null ? 0.8 : t.vol)}
     ${range('auFi', 'Entrada suave (segundos)', 0, 4, 0.1, t.fi || 0)}
@@ -1393,6 +1395,8 @@ function openAudio(id) {
     };
     const move = to => { const L = len(); t.t0 = clamp(to, 0, Math.max(0, total - 0.2)); t.t1 = Math.min(total, t.t0 + L); redo(); };
     bd.querySelector('#auM1').onclick = () => move(t.t0 - 0.5);
+    bd.querySelector('#auJp').onclick = () => { const { prev } = audNeighbors(t); if (!prev) return toast('Não há outro áudio antes deste.'); move(Math.min(prev.t1, total)); };
+    bd.querySelector('#auJn').onclick = () => { joinNext(t); openAudio(t.id); };
     bd.querySelector('#auM2').onclick = () => move(t.t0 + 0.5);
     bd.querySelector('#auMn').onclick = () => move(curOut);
     on(bd, '#auV', 'input', el => { t.vol = +el.value; bd.querySelector('#auVV').textContent = el.value; });
@@ -1460,7 +1464,7 @@ function splitAud(t, at) {                      // divide o clipe no instante "a
   const n = { ...t, id: nid, t0: at, off: nOff, fi: 0.05, end };
   if (t.loop) n.off = off, n.loopShift = nOff - off;     // no loop, a parte 2 continua de onde parou
   audBuf[nid] = audBuf[t.id]; audMem[nid] = audMem[t.id]; audPeaks[nid] = audPeaks[t.id];
-  t.t1 = at; t.fo = Math.min(t.fo || 0, 0.05);
+  t.t1 = at; t.fo = Math.min(t.fo || 0, 0.05); if (!t.loop) t.end = nOff;
   S.texts.splice(S.texts.indexOf(t) + 1, 0, n);
   return n;
 }
@@ -1490,6 +1494,80 @@ function trimEditor(bd, t) {
   };
   c.onpointerup = c.onpointercancel = () => { if (drag) { drag = null; commit(); bd.querySelector("#auI").textContent = `No vídeo: toca de ${fmtT(t.t0)} até ${fmtT(Math.min(t.t1, total))}`; } };
   paint();
+}
+
+/* ---------- arrastar blocos na linha do tempo: mover, encurtar e aumentar pelas pontas ---------- */
+let tlDrag = null, tlDragged = false;
+const SNAP = 0.15;
+function snapT(v, t) {                         // encaixa na agulha e nas pontas dos outros blocos
+  const cands = [0, total, curOut];
+  for (const x of S.texts) if (x !== t && (x.kind === 'aud') === (t.kind === 'aud')) cands.push(x.t0, Math.min(x.t1, total));
+  let best = v, bd = SNAP;
+  for (const c of cands) { const d = Math.abs(c - v); if (d < bd) { bd = d; best = c; } }
+  return best;
+}
+tlc.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.abar,.tbar'); if (!el) return;
+  const t = S.texts.find(x => x.id === el.dataset.id); if (!t) return;
+  const r = el.getBoundingClientRect(), x = e.clientX - r.left, edge = Math.min(22, r.width * 0.3);
+  const mode = r.width < 40 ? 'm' : x < edge ? 'l' : x > r.width - edge ? 'r' : 'm';
+  tlDrag = { t, el, mode, x0: e.clientX, y0: e.clientY, a: { t0: t.t0, t1: Math.min(t.t1, total), off: t.off || 0, end: t.end, shift: t.loopShift || 0 }, moved: false };
+  tlDragged = false;
+  try { el.setPointerCapture(e.pointerId); } catch (_) { }
+  e.stopPropagation();
+});
+tlc.addEventListener('pointermove', e => {
+  const D = tlDrag; if (!D) return;
+  const dx = e.clientX - D.x0;
+  if (!D.moved && Math.abs(dx) < 6) return;
+  if (!D.moved) { D.moved = true; pause(); D.el.classList.add('drag'); }
+  e.preventDefault();
+  const t = D.t, a = D.a, dt = dx / PPS, len = a.t1 - a.t0, isA = t.kind === 'aud', b = isA && audBuf[t.id];
+  if (D.mode === 'm') {
+    let n0 = clamp(a.t0 + dt, 0, Math.max(0, total - Math.min(len, total)));
+    const s0 = snapT(n0, t), s1 = snapT(n0 + len, t);
+    if (s0 !== n0) n0 = s0; else if (s1 !== n0 + len) n0 = s1 - len;
+    t.t0 = clamp(n0, 0, Math.max(0, total - 0.1)); t.t1 = t.t0 + len;
+  } else if (D.mode === 'l') {
+    let lo = 0;
+    if (isA && !t.loop) lo = a.t0 - a.off;              // não dá para começar antes do início do arquivo
+    let n0 = clamp(snapT(a.t0 + dt, t), Math.max(0, lo), a.t1 - 0.2), d = n0 - a.t0;
+    t.t0 = n0;
+    if (isA) { if (t.loop) t.loopShift = a.shift + d; else t.off = a.off + d; }
+  } else {
+    let hi = total;
+    if (isA && !t.loop && b) hi = Math.min(total, a.t0 + (b.duration - a.off));   // até o fim do arquivo
+    t.t1 = clamp(snapT(a.t1 + dt, t), a.t0 + 0.2, hi);
+    if (isA && !t.loop) t.end = (t.off || 0) + (t.t1 - t.t0);
+  }
+  D.el.style.left = t.t0 * PPS + 'px'; D.el.style.width = Math.max(14, (Math.min(t.t1, total) - t.t0) * PPS) + 'px';
+  D.el.dataset.tip = D.mode === 'm' ? fmtT(t.t0) : D.mode === 'l' ? '⇤ ' + fmtT(t.t0) : fmtT(Math.min(t.t1, total)) + ' ⇥';
+  if (isA) { const c = D.el.querySelector('canvas'); if (c) { c.style.width = D.el.style.width; } }
+  dirty = true;
+});
+const tlDragEnd = () => {
+  const D = tlDrag; tlDrag = null; if (!D) return;
+  if (D.moved) { tlDragged = true; selText = D.t.id; commit(); setTimeout(() => tlDragged = false, 60); }
+};
+tlc.addEventListener('pointerup', tlDragEnd);
+tlc.addEventListener('pointercancel', tlDragEnd);
+/* emendar áudios */
+function audNeighbors(t) {
+  const list = S.texts.filter(x => x.kind === 'aud' && x !== t);
+  const prev = list.filter(x => Math.min(x.t1, total) <= t.t0 + 0.05).sort((p, q) => q.t1 - p.t1)[0];
+  const next = list.filter(x => x.t0 >= Math.min(t.t1, total) - 0.05).sort((p, q) => p.t0 - q.t0)[0];
+  return { prev, next };
+}
+function joinNext(t) {
+  const { next } = audNeighbors(t); if (!next) return toast('Não há outro áudio depois deste.');
+  const len = Math.min(next.t1, total) - next.t0;
+  const sameFile = (next.store && next.store === t.store) || audBuf[next.id] === audBuf[t.id];
+  const contiguous = !t.loop && !next.loop && sameFile && Math.abs((next.off || 0) - audEnd(t)) < 0.05;
+  if (contiguous) {                                       // as duas partes eram uma só: vira um bloco de novo
+    t.t1 = Math.min(total, t.t1 + len); t.end = audEnd(next); t.fo = next.fo;
+    S.texts = S.texts.filter(x => x !== next); toast('Áudios emendados num bloco só.');
+  } else { next.t0 = Math.min(t.t1, total); next.t1 = Math.min(total, next.t0 + len); toast('O próximo áudio foi encostado no final deste.'); }
+  commit();
 }
 
 /* ---------- molduras ---------- */
@@ -2063,6 +2141,7 @@ tl.addEventListener('scroll', () => {
 }, { passive: true });
 tl.addEventListener('pointerdown', () => pause());
 tlc.addEventListener('click', e => {
+  if (tlDragged) return;
   const tb = e.target.closest('.tbar'); if (tb) return openAny(tb.dataset.id);
   const ab = e.target.closest('.abar'); if (ab) return openAudio(ab.dataset.id);
   if (e.target.closest('.cap')) return openCaps('edit');
