@@ -885,92 +885,298 @@ function drawChart(c, W, H, o, t, k, a) {
   return [x0, y0, cw, ch];
 }
 
-/* ---------- imagens / B-roll ---------- */
-const IMG_MODES = { topo: 'Metade de cima', cheia: 'Tela cheia', janela: 'Janela' };
+/* ---------- imagens (PNG, JPEG…): posição, tamanho, esticar, girar, cortar e estilo livres ---------- */
 const imgCache = {};
-const imgEl = t => { let im = imgCache[t.id]; if (!im || im._src !== t.src) { im = new Image(); im._src = t.src; im.onload = () => { dirty = true; }; im.src = t.src; imgCache[t.id] = im; } return im; };
-function shrinkImage(file) {          // reduz para caber no salvamento automático
+let cropId = null;                       // imagem em "modo cortar"
+async function saveImgBytes(id, blob) {
+  try { const d = await audDir(); if (!d) return null; const nm = 'image-' + id, fh = await d.getFileHandle(nm, { create: true });
+    if (!fh.createWritable) return null; const w = await fh.createWritable(); await w.write(blob); await w.close(); return nm; } catch (e) { return null; }
+}
+function imgEl(t) {
+  let im = imgCache[t.id];
+  const key = t.src || t.store;
+  if (im && im._key === key) return im;
+  im = new Image(); im._key = key; im.onload = () => { dirty = true; }; imgCache[t.id] = im;
+  if (t.src) im.src = t.src;
+  else if (t.store) {
+    const shared = Object.values(imgCache).find(x => x !== im && x._key === key && x.src);
+    if (shared) im.src = shared.src;
+    else audDir().then(async d => { const f = await (await d.getFileHandle(t.store)).getFile(); im.src = URL.createObjectURL(f); }).catch(() => { im._missing = true; });
+  }
+  return im;
+}
+function prepImage(file) {                     // reduz se for enorme; PNG/WebP/GIF mantêm a transparência
   return new Promise((res, rej) => {
-    const url = URL.createObjectURL(file), im = new Image();
+    const url = URL.createObjectURL(file), im = new Image(), alpha = /png|webp|gif/i.test(file.type);
     im.onload = () => {
-      const k = Math.min(1, 1080 / Math.max(im.width, im.height)), c = document.createElement('canvas');
-      c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+      const k = Math.min(1, 1600 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
       c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
-      res(c.toDataURL('image/jpeg', 0.82));
+      c.toBlob(b => b ? res({ blob: b, w: c.width, h: c.height, url: URL.createObjectURL(b) }) : rej(new Error('imagem')), alpha ? 'image/png' : 'image/jpeg', 0.88);
     };
     im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('imagem')); };
     im.src = url;
   });
+}
+/* geometria: centro (x,y) e tamanho (w,h) em frações do quadro; rot em graus; crop {l,t,r,b} frações cortadas da imagem */
+const crp = t => t.crop || (t.crop = { l: 0, t: 0, r: 0, b: 0 });
+function imgPx(t, W, H) { return { cx: t.x * W, cy: t.y * H, w: t.w * W, h: t.h * H, a: (t.rot || 0) * Math.PI / 180 }; }
+function fitBox(t, im, W, H, bw, bh, cx, cy) {  // encaixa a imagem cobrindo a caixa (corta o excesso, sem distorcer)
+  const ar = bw / bh, ia = im.naturalWidth / im.naturalHeight, c = { l: 0, t: 0, r: 0, b: 0 };
+  if (ia > ar) { const keep = ar / ia; c.l = c.r = (1 - keep) / 2; } else { const keep = ia / ar; c.t = c.b = (1 - keep) / 2; }
+  Object.assign(t, { crop: c, x: cx / W, y: cy / H, w: bw / W, h: bh / H, rot: 0 });
+}
+function legacyToFree(t, im, W, H) {           // imagens antigas (metade de cima / tela cheia / janela)
+  const mode = t.mode; t.mode = 'livre';
+  if (mode === 'cheia') fitBox(t, im, W, H, W, H, W / 2, H / 2);
+  else if (mode === 'janela') fitBox(t, im, W, H, W * (t.size || 0.5), W * (t.size || 0.5) * 0.62, t.x * W, t.y * H), t.rad = 0.12, t.bw = 4;
+  else fitBox(t, im, W, H, W, H * 0.46, W / 2, H * 0.23), t.bw = 0;
+  t.anim = t.anim || 'suave'; t.kb = true; if (t.op == null) t.op = 1;
+}
+function imgVis(t, o) {                         // animação de entrada/saída
+  const d = o - t.t0, rem = Math.min(t.t1, total) - o, pin = smooth(d / 0.4), pout = smooth(rem / 0.35), m = Math.min(pin, pout);
+  const A = t.anim || 'suave', f = { a: 1, s: 1, dx: 0, dy: 0 };
+  if (A === 'nenhuma') return f;
+  if (A === 'suave') f.a = m;
+  else if (A === 'zoom') { f.a = m; f.s = 0.7 + 0.3 * m; }
+  else if (A === 'pop') { f.a = clamp(m * 2, 0, 1); f.s = d < 0.5 ? easeBack(d / 0.5) : Math.max(0.01, pout); }
+  else if (A === 'deslizar') { f.a = m; f.dy = (1 - m) * 0.25; }
+  else if (A === 'lado') { f.a = m; f.dx = (1 - m) * (t.x < 0.5 ? -0.6 : 0.6); }
+  return f;
 }
 function drawImgs(W, H, o) {
   const k = Math.min(W, H) / 1080;
   for (const t of S.texts) {
     if (t.kind !== 'img') continue;
     t._box = null;
-    if (o < t.t0 || o >= t.t1) continue;
+    const sel = selText === t.id && !exporting;
+    if ((o < t.t0 || o >= t.t1) && !sel) continue;
     const im = imgEl(t); if (!im.naturalWidth) continue;
-    const d = o - t.t0, pin = smooth(d / 0.4), pout = smooth((t.t1 - o) / 0.35), m = Math.min(pin, pout);
-    const kb = 1.04 + 0.08 * clamp(d / Math.max(1, t.t1 - t.t0), 0, 1);       // zoom lento (Ken Burns)
-    let x, y, w, h, rad = 0;
-    if (t.mode === 'cheia') { x = 0; y = 0; w = W; h = H; }
-    else if (t.mode === 'janela') { w = W * t.size; h = w * 0.62; x = t.x * W - w / 2; y = t.y * H - h / 2; rad = 28 * k; }
-    else { x = 0; y = 0; w = W; h = H * 0.46; }
+    if (t.mode !== 'livre') legacyToFree(t, im, W, H);
+    const c = crp(t), nw = im.naturalWidth, nh = im.naturalHeight, inT = o >= t.t0 && o < t.t1;
+    const v = inT ? imgVis(t, o) : { a: 0.35, s: 1, dx: 0, dy: 0 };
+    const { cx, cy, w, h, a } = imgPx(t, W, H), sc = v.s;
     ctx.save();
-    ctx.globalAlpha = t.mode === 'cheia' ? m : 1;
-    const oy = t.mode === 'topo' ? -(1 - m) * h : t.mode === 'janela' ? (1 - m) * 60 * k : 0;
-    const sc = t.mode === 'janela' ? 0.85 + 0.15 * easeBack(d / 0.45) : 1;
-    ctx.translate(x + w / 2, y + h / 2 + oy); ctx.scale(sc, sc); ctx.translate(-(x + w / 2), -(y + h / 2));
-    if (t.mode === 'janela') { ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 30 * k; ctx.fillStyle = '#000'; rr(ctx, x, y, w, h, rad); ctx.fill(); ctx.shadowBlur = 0; }
-    ctx.save(); rr(ctx, x, y, w, h, rad); ctx.clip();
-    const s0 = Math.max(w / im.naturalWidth, h / im.naturalHeight) * kb, iw = im.naturalWidth * s0, ih = im.naturalHeight * s0;
-    ctx.drawImage(im, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih);
-    if (t.mode === 'topo') { const g = ctx.createLinearGradient(0, y + h - 90 * k, 0, y + h); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.55)'); ctx.fillStyle = g; ctx.fillRect(x, y, w, h); }
+    ctx.globalAlpha = clamp(v.a * (t.op == null ? 1 : t.op), 0, 1);
+    ctx.translate(cx + v.dx * W, cy + v.dy * H); ctx.rotate(a); ctx.scale(sc * (t.flipX ? -1 : 1), sc * (t.flipY ? -1 : 1));
+    const rad = (t.rad || 0) * Math.min(w, h);
+    if (t.shadow) { ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 30 * k; ctx.shadowOffsetY = 10 * k; ctx.fillStyle = '#000'; rr(ctx, -w / 2, -h / 2, w, h, rad); ctx.fill(); ctx.restore(); }
+    ctx.save(); rr(ctx, -w / 2, -h / 2, w, h, rad); ctx.clip();
+    const sx = c.l * nw, sy = c.t * nh, sw = Math.max(1, (1 - c.l - c.r) * nw), sh = Math.max(1, (1 - c.t - c.b) * nh);
+    const kb = t.kb && inT ? 1 + 0.08 * clamp((o - t.t0) / Math.max(1, t.t1 - t.t0), 0, 1) : 1;
+    ctx.drawImage(im, sx, sy, sw, sh, -w / 2 * kb, -h / 2 * kb, w * kb, h * kb);
     ctx.restore();
-    if (t.mode !== 'cheia') { ctx.strokeStyle = t.c1 || '#ff7a1a'; ctx.lineWidth = 4 * k; ctx.shadowColor = t.c1 || '#ff7a1a'; ctx.shadowBlur = 18 * k;
-      if (t.mode === 'janela') { rr(ctx, x, y, w, h, rad); ctx.stroke(); } else { ctx.beginPath(); ctx.moveTo(0, y + h); ctx.lineTo(W, y + h); ctx.stroke(); } }
+    if (t.bw > 0) { ctx.strokeStyle = t.c1 || '#ffffff'; ctx.lineWidth = t.bw * k * 2; rr(ctx, -w / 2, -h / 2, w, h, rad); ctx.stroke(); }
     ctx.restore();
-    t._box = t.mode === 'janela' ? [x, y, w, h] : [0, y, W, h];
-    if (selText === t.id && !exporting) { ctx.save(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 * k + 1; ctx.setLineDash([8 * k + 2, 6 * k + 2]); ctx.strokeRect(...t._box); ctx.restore(); }
+    if (sel) drawImgHandles(t, im, W, H, k);
   }
+}
+/* alças de edição sobre a imagem selecionada */
+function imgHandles(t, W, H) {
+  const { cx, cy, w, h, a } = imgPx(t, W, H), co = Math.cos(a), si = Math.sin(a), k = Math.min(W, H) / 1080;
+  const P = (u, v) => [cx + u * co - v * si, cy + u * si + v * co];
+  const hs = [];
+  for (const [u, v, id] of [[-1, -1, 'nw'], [1, -1, 'ne'], [1, 1, 'se'], [-1, 1, 'sw'], [0, -1, 'n'], [1, 0, 'e'], [0, 1, 's'], [-1, 0, 'w']]) hs.push({ id, u, v, p: P(u * w / 2, v * h / 2) });
+  if (cropId !== t.id) hs.push({ id: 'rot', p: P(0, -h / 2 - 70 * k) });
+  return { hs, P, cx, cy, w, h, a, k };
+}
+function drawImgHandles(t, im, W, H) {
+  const { hs, P, w, h, a, cx, cy, k } = imgHandles(t, W, H), crop = cropId === t.id;
+  ctx.save();
+  if (crop) {                                    // mostra a imagem inteira apagadinha para ver o que está sendo cortado
+    const c = crp(t), fw = 1 - c.l - c.r, fh = 1 - c.t - c.b, FW = w / fw, FH = h / fh;
+    ctx.translate(cx, cy); ctx.rotate(a); ctx.globalAlpha = 0.28;
+    ctx.drawImage(im, -w / 2 - c.l * FW, -h / 2 - c.t * FH, FW, FH); ctx.globalAlpha = 1; ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+  ctx.strokeStyle = crop ? '#ff9f1a' : '#fff'; ctx.lineWidth = 3 * k + 1; ctx.setLineDash(crop ? [] : [10 * k + 3, 7 * k + 3]);
+  ctx.beginPath(); const c4 = [P(-w / 2, -h / 2), P(w / 2, -h / 2), P(w / 2, h / 2), P(-w / 2, h / 2)]; ctx.moveTo(...c4[0]); c4.slice(1).forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
+  const rot = hs.find(x => x.id === 'rot');
+  if (rot) { ctx.beginPath(); ctx.moveTo(...P(0, -h / 2)); ctx.lineTo(...rot.p); ctx.stroke(); }
+  for (const x of hs) {
+    ctx.fillStyle = x.id === 'rot' ? '#22d3a6' : crop ? '#ff9f1a' : '#fff'; ctx.strokeStyle = '#111'; ctx.lineWidth = 2 * k + 1;
+    const r = (x.id === 'rot' ? 20 : x.u && x.v ? 17 : 13) * k + 4;
+    ctx.beginPath(); ctx.arc(...x.p, r, 0, 7); ctx.fill(); ctx.stroke();
+    if (x.id === 'rot') { ctx.strokeStyle = '#06251d'; ctx.lineWidth = 3 * k + 1; ctx.beginPath(); ctx.arc(...x.p, r * 0.5, -0.4, 4.4); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+function inImg(t, x, y, W, H) {
+  const { cx, cy, w, h, a } = imgPx(t, W, H), co = Math.cos(-a), si = Math.sin(-a), dx = x - cx, dy = y - cy;
+  const u = dx * co - dy * si, v = dx * si + dy * co;
+  return Math.abs(u) <= w / 2 && Math.abs(v) <= h / 2;
+}
+let imgDrag = null;
+cv.addEventListener('pointerdown', e => {
+  if (exporting) return;
+  const [x, y] = cvPos(e), W = cv.width, H = cv.height, o = curOut;
+  let t = selText && S.texts.find(q => q.id === selText && q.kind === 'img' && q.mode === 'livre'), hd = null;
+  if (t) { const { hs, k } = imgHandles(t, W, H); hd = hs.find(h => Math.hypot(h.p[0] - x, h.p[1] - y) < 34 * k + 14); }
+  if (!hd) {
+    // texto/efeito por cima da imagem tem prioridade
+    if ([...S.texts].reverse().some(q => q.kind !== 'img' && q._box && x >= q._box[0] && x <= q._box[0] + q._box[2] && y >= q._box[1] && y <= q._box[1] + q._box[3])) return;
+    if (!(t && inImg(t, x, y, W, H))) t = [...S.texts].reverse().find(q => q.kind === 'img' && q.mode === 'livre' && o >= q.t0 && o < q.t1 && inImg(q, x, y, W, H));
+    if (!t) return;
+  }
+  e.stopImmediatePropagation(); pause();
+  if (selText !== t.id) { selText = t.id; if (cropId && cropId !== t.id) cropId = null; dirty = true; }
+  imgDrag = { t, h: hd ? hd.id : 'move', x, y, s: { x: t.x, y: t.y, w: t.w, h: t.h, rot: t.rot || 0, crop: { ...crp(t) } }, moved: false };
+  try { cv.setPointerCapture(e.pointerId); } catch (_) { }
+}, true);
+cv.addEventListener('pointermove', e => {
+  const D = imgDrag; if (!D) return;
+  const [x, y] = cvPos(e), W = cv.width, H = cv.height, t = D.t, s = D.s;
+  if (!D.moved && Math.hypot(x - D.x, y - D.y) < 8) return;
+  D.moved = true; e.stopImmediatePropagation();
+  const a = s.rot * Math.PI / 180, co = Math.cos(a), si = Math.sin(a), cx = s.x * W, cy = s.y * H, sw = s.w * W, sh = s.h * H;
+  const loc = (px, py) => { const dx = px - cx, dy = py - cy; return [dx * co + dy * si, -dx * si + dy * co]; };
+  const toW = (u, v) => [cx + u * co - v * si, cy + u * si + v * co];
+  if (D.h === 'move') {
+    let nx = s.x + (x - D.x) / W, ny = s.y + (y - D.y) / H;
+    if (Math.abs(nx - 0.5) < 0.015) nx = 0.5; if (Math.abs(ny - 0.5) < 0.012) ny = 0.5;   // encaixa no centro
+    t.x = nx; t.y = ny;
+  } else if (D.h === 'rot') {
+    let ang = Math.atan2(y - cy, x - cx) * 180 / Math.PI + 90; ang = ((ang + 540) % 360) - 180;
+    for (const sn of [-180, -90, 0, 90, 180]) if (Math.abs(ang - sn) < 5) ang = sn;
+    t.rot = Math.round(ang);
+  } else {
+    const hu = /e/.test(D.h) ? 1 : /w/.test(D.h) ? -1 : 0, hv = /s/.test(D.h) ? 1 : /n/.test(D.h) ? -1 : 0, [pu, pv] = loc(x, y);
+    if (cropId === t.id) {                     // cortar: move a borda sem mudar o tamanho da imagem
+      const c = { ...s.crop }, fw = 1 - c.l - c.r, fh = 1 - c.t - c.b, FW = sw / fw, FH = sh / fh;
+      let L = -sw / 2, R = sw / 2, T = -sh / 2, B = sh / 2;
+      if (hu === -1) { L = clamp(pu, -sw / 2 - c.l * FW, R - 20); c.l = s.crop.l + (L + sw / 2) / FW; }
+      if (hu === 1) { R = clamp(pu, L + 20, sw / 2 + c.r * FW); c.r = s.crop.r - (R - sw / 2) / FW; }
+      if (hv === -1) { T = clamp(pv, -sh / 2 - c.t * FH, B - 20); c.t = s.crop.t + (T + sh / 2) / FH; }
+      if (hv === 1) { B = clamp(pv, T + 20, sh / 2 + c.b * FH); c.b = s.crop.b - (B - sh / 2) / FH; }
+      for (const kk of 'ltrb') c[kk] = clamp(c[kk], 0, 0.95);
+      const [ncx, ncy] = toW((L + R) / 2, (T + B) / 2);
+      Object.assign(t, { crop: c, w: (R - L) / W, h: (B - T) / H, x: ncx / W, y: ncy / H });
+    } else {                                   // redimensionar: cantos mantêm a proporção, lados esticam
+      const au = -hu * sw / 2, av = -hv * sh / 2;
+      let nw = hu ? Math.max(24, Math.abs(pu - au)) : sw, nh = hv ? Math.max(24, Math.abs(pv - av)) : sh;
+      if (hu && hv && !t.free) { const k2 = Math.max(nw / sw, nh / sh); nw = sw * k2; nh = sh * k2; }
+      const ncu = hu ? au + hu * nw / 2 : 0, ncv = hv ? av + hv * nh / 2 : 0, [ncx, ncy] = toW(ncu, ncv);
+      Object.assign(t, { w: nw / W, h: nh / H, x: ncx / W, y: ncy / H });
+    }
+  }
+  dirty = true; syncImgPanel(t);
+}, true);
+const imgUp = e => {
+  const D = imgDrag; if (!D) return; imgDrag = null; e.stopImmediatePropagation();
+  if (D.moved) commit(); else if (!$('#sheet').hidden && $('#shTitle').textContent === 'Imagem') dirty = true; else openImg(D.t.id);
+};
+cv.addEventListener('pointerup', imgUp, true);
+cv.addEventListener('pointercancel', imgUp, true);
+function syncImgPanel(t) {                       // atualiza os controles do painel enquanto arrasta no vídeo
+  const b = $('#shBody'); if ($('#sheet').hidden || !b.querySelector('#imgPanel')) return;
+  const set = (id, v) => { const el = b.querySelector('#' + id); if (el) { el.value = v; const l = b.querySelector('#' + id + 'V'); if (l) l.textContent = v; } };
+  set('imW', +(t.w * 100).toFixed(0)); set('imH', +(t.h * 100).toFixed(0)); set('imR', t.rot || 0);
 }
 let imgPick = null;
 function pickImage(cb) {
   let inp = document.getElementById('imgFile');
-  if (!inp) { inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'imgFile'; inp.hidden = true; document.body.appendChild(inp);
-    inp.onchange = async () => { const f = inp.files[0]; inp.value = ''; if (!f || !imgPick) return; busy('Preparando a imagem…'); try { const src = await shrinkImage(f); idle(); imgPick(src); } catch (e) { idle(); toast('Não consegui abrir essa imagem.'); } }; }
+  if (!inp) { inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/png,image/jpeg,image/webp,image/gif,image/*'; inp.id = 'imgFile'; inp.hidden = true; document.body.appendChild(inp);
+    inp.onchange = async () => { const f = inp.files[0]; inp.value = ''; if (!f || !imgPick) return; busy('Preparando a imagem…'); try { const r = await prepImage(f); idle(); imgPick(r, f.name); } catch (e) { idle(); toast('Não consegui abrir essa imagem. Use PNG ou JPEG.'); } }; }
   imgPick = cb; inp.click();
+}
+async function storeImg(t, r) {
+  t.store = await saveImgBytes(t.id, r.blob);
+  if (t.store) delete t.src; else t.src = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(r.blob); });
+  const im = new Image(); im._key = t.src || t.store; im.onload = () => { dirty = true; }; im.src = r.url; imgCache[t.id] = im;
+}
+const IMG_FIT = { centro: 'No centro', cheia: 'Tela cheia', cima: 'Metade de cima', baixo: 'Metade de baixo', canto: 'Janela no canto', esq: 'Lado esquerdo', dir: 'Lado direito' };
+function applyFit(t, k2) {
+  const im = imgEl(t), W = cv.width, H = cv.height; if (!im.naturalWidth) return;
+  const ia = im.naturalWidth / im.naturalHeight;
+  if (k2 === 'centro') { const w = W * 0.7, h = Math.min(H * 0.6, w / ia); Object.assign(t, { crop: { l: 0, t: 0, r: 0, b: 0 }, x: 0.5, y: 0.45, w: h * ia / W, h: h / H, rot: 0 }); }
+  if (k2 === 'cheia') fitBox(t, im, W, H, W, H, W / 2, H / 2);
+  if (k2 === 'cima') fitBox(t, im, W, H, W, H * 0.46, W / 2, H * 0.23);
+  if (k2 === 'baixo') fitBox(t, im, W, H, W, H * 0.46, W / 2, H * 0.77);
+  if (k2 === 'canto') { fitBox(t, im, W, H, W * 0.42, W * 0.42 * 0.7, W * 0.7, H * 0.2); t.rad = t.rad || 0.08; t.bw = t.bw || 3; }
+  if (k2 === 'esq') fitBox(t, im, W, H, W * 0.5, H, W * 0.25, H / 2);
+  if (k2 === 'dir') fitBox(t, im, W, H, W * 0.5, H, W * 0.75, H / 2);
+}
+function cropTo(t, ar) {                         // corte rápido numa proporção, mantendo a largura na tela
+  const im = imgEl(t); if (!im.naturalWidth) return;
+  const ia = im.naturalWidth / im.naturalHeight, c = { l: 0, t: 0, r: 0, b: 0 };
+  if (ar) { if (ia > ar) c.l = c.r = (1 - ar / ia) / 2; else c.t = c.b = (1 - ia / ar) / 2; }
+  const vis = ar || ia, W = cv.width, H = cv.height, w = t.w * W;
+  Object.assign(t, { crop: c, h: (w / vis) / H });
 }
 function openImg(id) {
   pause();
-  let t = id && S.texts.find(t => t.id === id);
+  const t = id && S.texts.find(x => x.id === id);
   if (!t) {
-    return pickImage(src => {
-      const t0 = Math.min(curOut, Math.max(0, total - 0.5));
-      const nt = { id: 'i' + Date.now(), kind: 'img', src, mode: cfg.imgMode || 'topo', size: 0.5, x: 0.72, y: 0.3, c1: cfg.imgColor || '#ff7a1a', t0, t1: Math.min(total, t0 + 4), text: 'Imagem' };
-      S.texts.push(nt); commit(); openImg(nt.id);
+    return pickImage(async (r, name) => {
+      const t0 = curOut >= total - 0.5 ? 0 : curOut, nid = 'i' + Date.now();
+      const nt = { id: nid, kind: 'img', mode: 'livre', text: '🖼 ' + (name || 'Imagem').replace(/\.[^.]+$/, ''), t0, t1: Math.min(total, t0 + 4), op: 1, anim: 'suave', rad: 0, bw: 0, c1: '#ffffff', shadow: false, kb: false };
+      await storeImg(nt, r);
+      S.texts.push(nt); selText = nid;
+      const ready = () => { applyFit(nt, 'centro'); commit(); seekOut(Math.min(t0 + 0.5, nt.t1 - 0.05)); openImg(nid); };
+      const im = imgCache[nid]; if (im.naturalWidth) ready(); else im.addEventListener('load', ready, { once: true });
     });
   }
   selText = t.id; dirty = true;
-  if (curOut < t.t0 + 0.3 || curOut >= t.t1) seekOut(Math.min(t.t0 + 0.6, t.t1 - 0.05));
-  sheet('Imagem', `<p class="note">Imagem por cima do vídeo (B-roll), com zoom lento.</p>
-    <div class="row">${Object.entries(IMG_MODES).map(([k2, v]) => `<button class="chip${t.mode === k2 ? ' on' : ''}" data-im="${k2}">${v}</button>`).join('')}</div>
-    ${t.mode === 'janela' ? `${range('imS', 'Tamanho', 0.3, 0.9, 0.01, t.size)}<p class="note">Arraste a janela no vídeo para mudar de lugar.</p>` : ''}
-    ${t.mode !== 'cheia' ? `<p class="note">Cor da borda</p><div class="row">${COLORS.map(cl => `<button class="sw${cl === t.c1 ? ' on' : ''}" data-ic="${cl}" style="background:${cl}"></button>`).join('')}</div>` : ''}
+  if (curOut < t.t0 + 0.3 || curOut >= t.t1) seekOut(Math.min(t.t0 + 0.5, t.t1 - 0.05));
+  const im = imgEl(t); if (im.naturalWidth && t.mode !== 'livre') legacyToFree(t, im, cv.width, cv.height);
+  const crop = cropId === t.id, c = crp(t), cut = c.l + c.t + c.r + c.b > 0.001;
+  const sw2 = (cur, attr) => `<div class="row">${['#ffffff', '#111111', ...COLORS].map(cl => `<button class="sw${cl === cur ? ' on' : ''}" ${attr}="${cl}" style="background:${cl}"></button>`).join('')}</div>`;
+  sheet('Imagem', `<div id="imgPanel"></div>
+    <p class="note">No vídeo: arraste a imagem para mover · cantos aumentam/diminuem · lados esticam · bolinha verde gira.</p>
+    <div class="row"><button class="chip${crop ? ' on' : ''}" id="imCrop">✂ ${crop ? 'Concluir corte' : 'Cortar'}</button>${cut ? '<button class="chip" id="imUncut">Desfazer corte</button>' : ''}<button class="chip" id="imOrig">Proporção original</button></div>
+    ${crop ? `<p class="note">Modo cortar: puxe as bolinhas laranja para cortar as bordas. Ou corte rápido:</p>
+      <div class="row">${[['1:1', 1], ['9:16', 9 / 16], ['16:9', 16 / 9], ['4:5', 4 / 5], ['3:4', 3 / 4]].map(([n, v]) => `<button class="chip" data-ar="${v}">${n}</button>`).join('')}</div>` : ''}
+    <p class="note">Encaixe rápido</p>
+    <div class="row">${Object.entries(IMG_FIT).map(([k2, v]) => `<button class="chip" data-fit="${k2}">${v}</button>`).join('')}</div>
+    ${range('imW', 'Largura (%)', 5, 200, 1, +(t.w * 100).toFixed(0))}
+    ${range('imH', 'Altura (%)', 5, 200, 1, +(t.h * 100).toFixed(0))}
+    <label class="tog">Esticar livre pelos cantos (sem manter proporção)<input type="checkbox" id="imFree"${t.free ? ' checked' : ''}></label>
+    ${range('imR', 'Girar (graus)', -180, 180, 1, t.rot || 0)}
+    ${range('imO', 'Opacidade', 0.1, 1, 0.05, t.op == null ? 1 : t.op)}
+    ${range('imRad', 'Cantos arredondados', 0, 0.5, 0.01, t.rad || 0)}
+    ${range('imBw', 'Borda (espessura)', 0, 20, 1, t.bw || 0)}
+    ${t.bw > 0 ? sw2(t.c1 || '#ffffff', 'data-ic') : ''}
+    <div class="row"><button class="chip" id="imFx">⇋ Espelhar</button><button class="chip" id="imFy">⇵ Virar</button><button class="chip${t.shadow ? ' on' : ''}" id="imSh">Sombra</button><button class="chip${t.kb ? ' on' : ''}" id="imKb">Zoom lento</button><button class="chip" id="imC">Centralizar</button></div>
+    <p class="note">Animação de entrada e saída</p>
+    <div class="row">${[['nenhuma', 'Nenhuma'], ['suave', 'Suave'], ['zoom', 'Zoom'], ['pop', 'Pop'], ['deslizar', 'Subir'], ['lado', 'Do lado']].map(([k2, v]) => `<button class="chip${(t.anim || 'suave') === k2 ? ' on' : ''}" data-an="${k2}">${v}</button>`).join('')}</div>
     <p class="note" id="imI"></p>
-    <div class="row"><button class="chip" id="imA">Começa na agulha</button><button class="chip" id="imB">Termina na agulha</button></div>
+    <div class="row"><button class="chip" id="imA">Começa na agulha</button><button class="chip" id="imB">Termina na agulha</button><button class="chip" id="imAll">Vídeo todo</button></div>
+    <div class="row"><button class="chip" id="imUp">Trazer para frente</button><button class="chip" id="imDn">Enviar para trás</button><button class="chip" id="imDup">Duplicar</button></div>
     <button class="btn ghost wide" id="imSw">Trocar imagem</button>
     <button class="btn ghost wide" id="imNew">Adicionar outra imagem</button>
     <button class="btn danger wide" id="imDel">Excluir imagem</button>`, b => {
     const info = () => b.querySelector('#imI').textContent = `Aparece de ${fmtT(t.t0)} até ${fmtT(Math.min(t.t1, total))}`; info();
-    on(b, '[data-im]', 'click', el => { t.mode = el.dataset.im; cfg.imgMode = t.mode; saveCfg(); commit(); openImg(t.id); });
-    on(b, '[data-ic]', 'click', el => { t.c1 = el.dataset.ic; cfg.imgColor = t.c1; saveCfg(); commit(); openImg(t.id); });
-    on(b, '#imS', 'input', el => { t.size = +el.value; b.querySelector('#imSV').textContent = el.value; dirty = true; });
-    on(b, '#imS', 'change', () => commit());
+    const redo = () => { commit(); openImg(t.id); };
+    b.querySelector('#imCrop').onclick = () => { cropId = crop ? null : t.id; dirty = true; openImg(t.id); };
+    on(b, '#imUncut', 'click', () => { const c0 = crp(t), fw = 1 - c0.l - c0.r, fh = 1 - c0.t - c0.b; t.w /= fw; t.h /= fh; t.crop = { l: 0, t: 0, r: 0, b: 0 }; redo(); });
+    b.querySelector('#imOrig').onclick = () => { const c0 = crp(t), ia = im.naturalWidth * (1 - c0.l - c0.r) / (im.naturalHeight * (1 - c0.t - c0.b)); t.h = t.w * cv.width / ia / cv.height; redo(); };
+    on(b, '[data-ar]', 'click', el => { cropTo(t, +el.dataset.ar); redo(); });
+    on(b, '[data-fit]', 'click', el => { applyFit(t, el.dataset.fit); redo(); });
+    on(b, '#imW', 'input', el => { t.w = +el.value / 100; b.querySelector('#imWV').textContent = el.value; dirty = true; });
+    on(b, '#imH', 'input', el => { t.h = +el.value / 100; b.querySelector('#imHV').textContent = el.value; dirty = true; });
+    on(b, '#imR', 'input', el => { t.rot = +el.value; b.querySelector('#imRV').textContent = el.value; dirty = true; });
+    on(b, '#imO', 'input', el => { t.op = +el.value; b.querySelector('#imOV').textContent = el.value; dirty = true; });
+    on(b, '#imRad', 'input', el => { t.rad = +el.value; b.querySelector('#imRadV').textContent = el.value; dirty = true; });
+    on(b, '#imBw', 'input', el => { t.bw = +el.value; b.querySelector('#imBwV').textContent = el.value; dirty = true; });
+    on(b, '#imW,#imH,#imR,#imO,#imRad', 'change', () => commit());
+    on(b, '#imBw', 'change', () => redo());
+    b.querySelector('#imFree').onchange = e => { t.free = e.target.checked; commit(); };
+    on(b, '[data-ic]', 'click', el => { t.c1 = el.dataset.ic; redo(); });
+    b.querySelector('#imFx').onclick = () => { t.flipX = !t.flipX; commit(); dirty = true; };
+    b.querySelector('#imFy').onclick = () => { t.flipY = !t.flipY; commit(); dirty = true; };
+    b.querySelector('#imSh').onclick = () => { t.shadow = !t.shadow; redo(); };
+    b.querySelector('#imKb').onclick = () => { t.kb = !t.kb; redo(); };
+    b.querySelector('#imC').onclick = () => { t.x = 0.5; t.y = 0.5; commit(); dirty = true; };
+    on(b, '[data-an]', 'click', el => { t.anim = el.dataset.an; redo(); seekOut(t.t0 + 0.02); setTimeout(() => play(), 50); });
     b.querySelector('#imA').onclick = () => { if (curOut >= t.t1 - 0.2) t.t1 = Math.min(total, curOut + 4); t.t0 = Math.min(curOut, t.t1 - 0.2); commit(); info(); };
     b.querySelector('#imB').onclick = () => { if (curOut <= t.t0 + 0.2) return toast('Mova a agulha para depois do começo.'); t.t1 = curOut; commit(); info(); };
-    b.querySelector('#imSw').onclick = () => pickImage(src => { t.src = src; commit(); dirty = true; openImg(t.id); });
-    b.querySelector('#imNew').onclick = () => { selText = null; openImg(); };
-    b.querySelector('#imDel').onclick = () => { S.texts = S.texts.filter(x => x !== t); delete imgCache[t.id]; selText = null; commit(); closeSheet(); };
+    b.querySelector('#imAll').onclick = () => { t.t0 = 0; t.t1 = total; commit(); info(); };
+    const reorder = d => { const imgs = S.texts.filter(x => x.kind === 'img'), i = imgs.indexOf(t), j = i + d; if (j < 0 || j >= imgs.length) return toast(d > 0 ? 'Já está na frente.' : 'Já está atrás.'); const a = S.texts.indexOf(t), bI = S.texts.indexOf(imgs[j]); S.texts[a] = imgs[j]; S.texts[bI] = t; commit(); dirty = true; };
+    b.querySelector('#imUp').onclick = () => reorder(1);
+    b.querySelector('#imDn').onclick = () => reorder(-1);
+    b.querySelector('#imDup').onclick = () => { const n = JSON.parse(JSON.stringify(t)); n.id = 'i' + Date.now(); n.x = clamp(t.x + 0.05, 0, 1); n.y = clamp(t.y + 0.05, 0, 1); imgCache[n.id] = imgCache[t.id]; S.texts.push(n); commit(); openImg(n.id); };
+    b.querySelector('#imSw').onclick = () => pickImage(async r => { await storeImg(t, r); const n = imgCache[t.id], go = () => { const W = cv.width, ia = n.naturalWidth / n.naturalHeight; t.crop = { l: 0, t: 0, r: 0, b: 0 }; t.h = t.w * W / ia / cv.height; redo(); }; if (n.naturalWidth) go(); else n.addEventListener('load', go, { once: true }); });
+    b.querySelector('#imNew').onclick = () => { selText = null; cropId = null; openImg(); };
+    b.querySelector('#imDel').onclick = () => { S.texts = S.texts.filter(x => x !== t); selText = null; cropId = null; commit(); closeSheet(); };
   });
 }
 
@@ -1280,7 +1486,7 @@ async function loadAllAud() {
   if (miss.length) toast('Não encontrei o áudio "' + miss[0] + '" neste celular. Toque nele na linha do tempo e envie de novo.', 6000);
 }
 function cleanAudFiles(keep) {
-  audDir().then(async d => { if (!d) return; for await (const nm of d.keys()) if (nm.startsWith('audio-') && !keep.has(nm)) { try { await d.removeEntry(nm); } catch (e) { } } }).catch(() => { });
+  audDir().then(async d => { if (!d) return; for await (const nm of d.keys()) if ((nm.startsWith('audio-') || nm.startsWith('image-')) && !keep.has(nm)) { try { await d.removeEntry(nm); } catch (e) { } } }).catch(() => { });
 }
 /* volume do áudio no instante o (com entrada/saída suave) */
 function audGain(t, o) {
@@ -2184,7 +2390,7 @@ function sheet(title, html, mount) {
   $('#shTitle').textContent = title; $('#shBody').innerHTML = html; $('#sheet').hidden = false;
   if (mount) mount($('#shBody'));
 }
-function closeSheet() { $('#sheet').hidden = true; if (sheetClose) { const f = sheetClose; sheetClose = null; f(); } if (selText) { selText = null; dirty = true; } }
+function closeSheet() { cropId = null; $('#sheet').hidden = true; if (sheetClose) { const f = sheetClose; sheetClose = null; f(); } if (selText) { selText = null; dirty = true; } }
 $('#shClose').onclick = closeSheet;
 const on = (root, sel, ev, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener(ev, e => fn(el, e)));
 const range = (id, label, min, max, step, val, unit = '') =>
@@ -2421,6 +2627,7 @@ async function exportVideo(q) {
   closeSheet(); pause();
   try { await within(marcaImg.decode(), 5000); } catch (e) { }
   if (ownLogo.src) { try { await within(ownLogo.decode(), 5000); } catch (e) { } }
+  for (const t of S.texts) if (t.kind === 'img') { const im = imgEl(t); for (let i = 0; i < 50 && !im.naturalWidth && !im._missing; i++) await new Promise(r => setTimeout(r, 100)); try { await im.decode(); } catch (e) { } }
   if (canFast()) {
     try { const r = await exportFast(q); if (r) showResult(r, 'mp4'); return; }
     catch (e) {
