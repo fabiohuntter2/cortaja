@@ -297,19 +297,12 @@ async function ensureWords() {
         busy('Baixando o modelo de voz…', Math.round(l / 1e6) + ' de ' + Math.round(t / 1e6) + ' MB (só na primeira vez)', l / t);
       }
     });
-    const regs = speechRegions(0.3), chunks = []; let cur = null;
-    for (const r of regs) {
-      let s = r.s;
-      while (r.e - s > 28) { chunks.push({ s, e: s + 28 }); s += 28; }
-      if (cur && r.e - cur.s <= 28) cur.e = r.e; else { if (cur) chunks.push(cur); cur = { s, e: r.e }; }
-    }
-    if (cur) chunks.push(cur);
-    chunks.sort((a, b) => a.s - b.s);
+    const chunks = sttChunks();
     const words = [];
     for (let k = 0; k < chunks.length; k++) {
       busy('Transcrevendo a fala…', 'Trecho ' + (k + 1) + ' de ' + chunks.length, k / chunks.length);
-      const a = Math.max(0, Math.floor((chunks[k].s - 0.15) * SR)), b = Math.min(A.pcm.length, Math.ceil((chunks[k].e + 0.15) * SR));
-      const audio = A.pcm.slice(a, b), off = a / SR;
+      const a = Math.max(0, Math.floor((chunks[k].s - 0.25) * SR)), b = Math.min(A.pcm.length, Math.ceil((chunks[k].e + 0.25) * SR));
+      const audio = cleanAudio(A.pcm.subarray(a, b)), off = a / SR;
       const r = await wkCall({ type: 'run', audio, lang: cfg.lang }, [audio.buffer]);
       for (const c of r.chunks) {
         const text = (c.text || '').trim(); if (!text || !c.timestamp) continue;
@@ -320,8 +313,13 @@ async function ensureWords() {
     words.sort((x, y) => x.t0 - y.t0);
     if (wk) { wk.terminate(); wk = null; }       // tira o modelo de voz da memória antes de editar/exportar
     idle();
-    if (!words.length) { toast('Não encontrei fala neste vídeo.'); return false; }
-    S.words = words; return true;
+    const ws = cleanWords(words);
+    if (!ws.some(w => !w.hide)) { toast('Não encontrei fala neste vídeo.'); return false; }
+    const nd = applyDict(ws);
+    S.words = ws;
+    if (cfg.aiCaps && cfg.aiKey) { try { const n = await aiReviewCaps(); idle(); if (n) toast(`A IA corrigiu ${n} palavra(s) das legendas.`, 4000); } catch (e) { idle(); toast('A revisão com IA não funcionou agora; as legendas ficaram sem revisão.', 5000); } }
+    else if (nd) toast(`${nd} correção(ões) do dicionário aplicada(s).`, 3000);
+    return true;
   } catch (e) {
     console.error(e); idle();
     const msg = String(e.message || e);
@@ -331,6 +329,120 @@ async function ensureWords() {
     wk && wk.terminate(); wk = null;
     return false;
   }
+}
+
+/* ---------- legendas mais precisas: cortes nas pausas, áudio normalizado, filtros e dicionário ---------- */
+const DICT_SEED = [['tv hunter news', 'TV Huntter News'], ['tv hunter', 'TV Huntter'], ['fabio hunter', 'Fabio Huntter'], ['sao luis', 'São Luís']];
+const dict = () => (cfg.dict = cfg.dict || DICT_SEED.map(x => [...x]));
+/* divide a fala em trechos de até ~25 s, cortando sempre numa pausa (nunca no meio de uma palavra) */
+function sttChunks() {
+  const regs = speechRegions(0.25), out = []; if (!regs.length) return out;
+  const MAX = 25, MIN = 12;
+  let cs = regs[0].s, ce = regs[0].e;
+  const quietCut = (a, b) => {                  // ponto mais silencioso entre a e b (em segundos)
+    let best = b, bv = 1e9; const f0 = Math.floor(a / FR), f1 = Math.min(A.db.length - 1, Math.floor(b / FR));
+    for (let f = f0; f <= f1; f++) { const v = A.db[f] + (f > 0 ? A.db[f - 1] : 0) + (f + 1 < A.db.length ? A.db[f + 1] : 0); if (v < bv) { bv = v; best = f * FR; } }
+    return best;
+  };
+  for (let i = 1; i <= regs.length; i++) {
+    const r = regs[i];
+    while (ce - cs > MAX) { const cut = quietCut(cs + MIN + 6, cs + MAX); out.push({ s: cs, e: cut }); cs = cut; }
+    if (!r) break;
+    if (r.e - cs <= MAX) { ce = r.e; continue; }
+    out.push({ s: cs, e: ce }); cs = r.s; ce = r.e;
+  }
+  while (ce - cs > MAX) { const cut = quietCut(cs + MIN + 6, cs + MAX); out.push({ s: cs, e: cut }); cs = cut; }
+  out.push({ s: cs, e: ce });
+  return out.filter(c => c.e - c.s > 0.15);
+}
+/* tira o ronco grave e deixa o volume da voz num nível bom para o reconhecimento */
+function cleanAudio(x) {
+  const y = new Float32Array(x.length), rc = 1 / (2 * Math.PI * 80), dt = 1 / SR, al = rc / (rc + dt);
+  let py = 0, px = 0; for (let i = 0; i < x.length; i++) { py = al * (py + x[i] - px); px = x[i]; y[i] = py; }
+  let pk = 0, ss = 0; for (let i = 0; i < y.length; i++) { const v = Math.abs(y[i]); if (v > pk) pk = v; ss += y[i] * y[i]; }
+  const rms = Math.sqrt(ss / Math.max(1, y.length)), g = Math.min(0.95 / Math.max(pk, 1e-4), 0.12 / Math.max(rms, 1e-4), 20);
+  for (let i = 0; i < y.length; i++) y[i] = Math.max(-1, Math.min(1, y[i] * g));
+  return y;
+}
+const HALLU = ['legendas pela comunidade amaraorg', 'legenda adriana zanotto', 'obrigado por assistir', 'inscrevase no canal', 'se inscreva no canal', 'ate a proxima', 'tchau tchau'];
+/* remove palavras "inventadas" pelo modelo: fora da fala, repetições em loop e frases típicas de alucinação */
+function cleanWords(words) {
+  const regs = speechRegions(0.2), inSpeech = w => { const m = (w.t0 + w.t1) / 2; return regs.some(r => m >= r.s - 0.35 && m <= r.e + 0.35); };
+  let ws = words.filter(inSpeech);
+  for (const n of [3, 2, 1]) {                   // "e aí e aí e aí e aí" → uma vez só
+    const out = [];
+    for (let i = 0; i < ws.length;) {
+      let rep = 1; const key = j => ws.slice(j, j + n).map(w => norm(w.text)).join(' ');
+      const k0 = key(i); while (i + (rep + 1) * n <= ws.length && key(i + rep * n) === k0 && k0) rep++;
+      if (rep >= 3) { out.push(...ws.slice(i, i + n)); i += rep * n; } else { out.push(ws[i]); i++; }
+    }
+    ws = out;
+  }
+  const flat = ws.map(w => norm(w.text));
+  for (const h of HALLU) { const hw = h.split(' '); for (let i = 0; i + hw.length <= ws.length; i++) if (hw.every((x, j) => flat[i + j] === x.replace(/[^a-z0-9]/g, ''))) { const span = ws[i + hw.length - 1].t1 - ws[i].t0; if (span < hw.length * 0.25 || !inSpeech(ws[i])) for (let j = 0; j < hw.length; j++) ws[i + j].hide = true; } }
+  // primeira letra maiúscula no começo de cada frase
+  let cap = true; for (const w of ws) { if (w.hide) continue; if (cap && /^\p{Ll}/u.test(w.text)) w.text = w.text[0].toUpperCase() + w.text.slice(1); cap = /[.!?…]$/.test(w.text); }
+  return ws;
+}
+/* aplica o dicionário de correções (nomes, marcas, lugares e erros que se repetem) */
+function applyDict(words) {
+  const D = dict().filter(r => r[0] && r[1]).map(([de, para]) => [de.split(/\s+/).map(norm).filter(Boolean), para]).sort((a, b) => b[0].length - a[0].length);
+  let n = 0; const vis = words.filter(w => !w.hide), nv = vis.map(w => norm(w.text));
+  for (let i = 0; i < vis.length; i++) for (const [de, para] of D) {
+    if (!de.length || i + de.length > vis.length || !de.every((x, j) => nv[i + j] === x)) continue;
+    const pw = para.split(/\s+/), punct = (vis[i + de.length - 1].text.match(/[.,!?;:…]+$/) || [''])[0];
+    const seg = vis.slice(i, i + de.length);
+    if (seg.map(w => w.text.replace(/[.,!?;:…]+$/, '')).join(' ') === para) break;
+    if (pw.length === seg.length) seg.forEach((w, j) => w.text = pw[j] + (j === seg.length - 1 ? punct : ''));
+    else { seg[0].text = para + punct; seg[0].t1 = seg[seg.length - 1].t1; seg.slice(1).forEach(w => w.hide = true); }
+    n++; i += de.length - 1; break;
+  }
+  return n;
+}
+function learnFix(oldT, newT) {                 // aprende com a correção manual de uma palavra
+  const a = norm(oldT), b = newT.replace(/[.,!?;:…]+$/, '');
+  if (a.length < 4 || !b || norm(b) === a) return false;
+  const D = dict(); if (D.some(r => norm(r[0]) === a)) return false;
+  D.push([oldT.replace(/[.,!?;:…]+$/, '').toLowerCase(), b]); saveCfg(); return b;
+}
+/* revisão das legendas pela IA (se houver chave do Claude) */
+async function aiReviewCaps() {
+  if (!cfg.aiKey) { toast('Para revisar com IA, coloque a chave do Claude em IA → Chave e modelo.', 5000); return 0; }
+  const vis = S.words.filter(w => !w.hide); let fixed = 0;
+  const voc = dict().map(r => r[1]).join(', ');
+  for (let s0 = 0; s0 < vis.length; s0 += 500) {
+    const part = vis.slice(s0, s0 + 500);
+    busy('A IA está revisando as legendas…', `Palavras ${s0 + 1} a ${s0 + part.length} de ${vis.length}`, s0 / vis.length);
+    const r = await within(fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': cfg.aiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+      body: JSON.stringify({ model: cfg.aiModel || 'claude-sonnet-5-5', max_tokens: 4000,
+        system: `Você revisa legendas geradas por reconhecimento automático de fala em ${LANGS[cfg.lang] || 'português'} (do Brasil). Corrija SOMENTE palavras reconhecidas errado: palavras que soam parecido mas não fazem sentido no contexto, ortografia, acentos, nomes próprios, siglas, números e pontuação final. Não reescreva o estilo, não troque gírias por palavras formais, não resuma. Cada correção substitui exatamente uma palavra pelo índice; use texto vazio para apagar uma palavra que sobrou. Nomes e termos corretos conhecidos: ${voc}.`,
+        tools: [{ name: 'corrigir', description: 'Lista de correções de palavras', input_schema: { type: 'object', required: ['correcoes'], properties: { correcoes: { type: 'array', items: { type: 'object', required: ['indice', 'texto'], properties: { indice: { type: 'integer' }, texto: { type: 'string' } } } } } } }],
+        tool_choice: { type: 'tool', name: 'corrigir' },
+        messages: [{ role: 'user', content: 'Transcrição (índice:palavra):\n' + part.map((w, i) => `${i}:${w.text}`).join(' ') }] }),
+    }), 120000);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((j.error && j.error.message) || r.statusText);
+    const tu = (j.content || []).find(x => x.type === 'tool_use');
+    for (const c of (tu && tu.input.correcoes) || []) { const w = part[c.indice]; if (!w) continue; if (c.texto) { if (c.texto !== w.text) { w.text = c.texto; fixed++; } } else { w.hide = true; fixed++; } }
+  }
+  return fixed;
+}
+function openDict() {
+  const D = dict();
+  sheet('Dicionário das legendas', `<p class="note">Toda legenda nova passa por aqui: o que está à esquerda vira o que está à direita. Bom para nomes, marcas, lugares e palavras que o reconhecimento sempre erra. Quando você corrige uma palavra em "Editar texto", o app aprende sozinho.</p>
+    ${D.map((r, i) => `<div class="row" style="flex-wrap:nowrap"><input type="text" data-d0="${i}" value="${esc(r[0])}" placeholder="Ouvido como" style="margin:0"><span style="align-self:center">→</span><input type="text" data-d1="${i}" value="${esc(r[1])}" placeholder="Escrever" style="margin:0"><button class="chip" data-dx="${i}">✕</button></div>`).join('')}
+    <button class="btn ghost wide" id="dAdd">+ Adicionar correção</button>
+    ${S.words ? '<button class="btn wide" id="dApply">Aplicar nas legendas deste vídeo</button>' : ''}
+    <button class="chip" id="dBack">← Voltar para as legendas</button>`, b => {
+    on(b, '[data-d0]', 'change', el => { D[+el.dataset.d0][0] = el.value.trim(); saveCfg(); });
+    on(b, '[data-d1]', 'change', el => { D[+el.dataset.d1][1] = el.value.trim(); saveCfg(); });
+    on(b, '[data-dx]', 'click', el => { D.splice(+el.dataset.dx, 1); saveCfg(); openDict(); });
+    b.querySelector('#dAdd').onclick = () => { D.push(['', '']); saveCfg(); openDict(); };
+    on(b, '#dApply', 'click', () => { const n = applyDict(S.words); commit(); toast(n ? `${n} correção(ões) aplicada(s).` : 'Nada para corrigir com o dicionário.'); });
+    b.querySelector('#dBack').onclick = () => openCaps('edit');
+  });
 }
 
 /* ---------- corte limpo ---------- */
@@ -2711,8 +2823,10 @@ function openCaps(tab = 'style') {
       ${range('cSize', 'Tamanho', 36, 110, 2, S.caps.size)}${range('cY', 'Altura na tela', 0.08, 0.94, 0.01, S.caps.y)}
       ${range('cN', 'Palavras por vez (0 = automático)', 0, 7, 1, S.caps.n)}<label class="fld">Cor de destaque${sws(S.caps.color)}</label>
       <button class="btn ghost wide" id="cRedo">Refazer transcrição</button>`;
-  if (tab === 'edit') body = groups.length ? groups.map((g, k) => `<div class="capl"><button data-go="${k}">${fmtT(g.o0)}</button><input type="text" data-g="${k}" value="${esc(g.ws.map(x => x.text).join(' '))}"></div>`).join('')
-    : '<p>Nenhuma legenda no trecho mantido.</p>';
+  if (tab === 'edit') body = (groups.length ? `<div class="row"><button class="chip" id="cAi">✨ Revisar com IA</button><button class="chip" id="cDict">📖 Dicionário (${dict().length})</button></div>
+      <label class="tog">Revisar com IA sempre que transcrever<input type="checkbox" id="cAiAuto"${cfg.aiCaps ? ' checked' : ''}></label>
+      <p class="note">Corrija uma palavra aqui e o app aprende para os próximos vídeos.</p>` : '') + (groups.length ? groups.map((g, k) => `<div class="capl"><button data-go="${k}">${fmtT(g.o0)}</button><input type="text" data-g="${k}" value="${esc(g.ws.map(x => x.text).join(' '))}"></div>`).join('')
+    : '<p>Nenhuma legenda no trecho mantido.</p>');
   sheet('Legendas', tabs + body, b => {
     on(b, '[data-tab]', 'click', el => openCaps(el.dataset.tab));
     on(b, '[data-sty]', 'click', el => { if (el.dataset.sty) { S.caps.on = true; S.caps.style = el.dataset.sty; } else S.caps.on = false; commit(); openCaps('style'); });
@@ -2725,11 +2839,14 @@ function openCaps(tab = 'style') {
     on(b, '.sw', 'click', el => { S.caps.color = el.dataset.c; commit(); openCaps('custom'); });
     on(b, '#cRedo', 'click', () => { S.words = null; S.caps.on = false; commit(); openCaps(); });
     on(b, '[data-go]', 'click', el => seekOut(groups[+el.dataset.go].o0 + 0.02));
+    on(b, '#cDict', 'click', () => openDict());
+    on(b, '#cAiAuto', 'change', el => { cfg.aiCaps = el.checked; saveCfg(); if (el.checked && !cfg.aiKey) toast('Coloque a chave do Claude em IA → Chave e modelo para isso funcionar.', 5000); });
+    on(b, '#cAi', 'click', async () => { try { const n = await aiReviewCaps(); idle(); commit(); openCaps('edit'); toast(n ? `A IA corrigiu ${n} palavra(s).` : 'A IA não encontrou erros.', 4000); } catch (e) { idle(); toast('IA: ' + (e.message === 'travou' ? 'demorou demais, tente de novo.' : e.message), 6000); } });
     on(b, '[data-g]', 'focus', el => seekOut(groups[+el.dataset.g].o0 + 0.02));
     on(b, '[data-g]', 'change', el => {
       const g = groups[+el.dataset.g], ws = g.ws.map(x => x.w), val = el.value.trim(), tk = val.split(/\s+/);
       if (!val) ws.forEach(w => w.hide = true);
-      else if (tk.length === ws.length) ws.forEach((w, k) => w.text = tk[k]);
+      else if (tk.length === ws.length) { const learned = []; ws.forEach((w, k) => { if (w.text !== tk[k]) { const l = learnFix(w.text, tk[k]); if (l) learned.push(l); } w.text = tk[k]; }); if (learned.length) toast(`Aprendido: "${learned.join('", "')}" será corrigido nas próximas legendas.`, 4000); }
       else { ws[0].text = val; ws[0].t1 = ws[ws.length - 1].t1; ws.slice(1).forEach(w => w.hide = true); }
       const sc = b.scrollTop; commit(); openCaps('edit'); $('#shBody').scrollTop = sc;
     });
