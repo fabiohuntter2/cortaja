@@ -130,3 +130,9 @@ textarea:focus,input[type=text]:focus{border-color:var(--acc)}
 .abar.drag,.tbar.drag{outline:2px solid #fff;outline-offset:-2px;opacity:.9;overflow:visible;z-index:5}
 .abar.drag[data-tip]::after,.tbar.drag[data-tip]::after{content:attr(data-tip);width:auto;right:auto;left:50%;top:-22px;bottom:auto;transform:translateX(-50%);background:#fff;color:#111;font:700 11px/18px system-ui;padding:0 6px;border-radius:6px;white-space:nowrap}
 .tbar{padding:0 9px}
+
+.sh{position:absolute;top:0;bottom:0;width:22px;background:#facc15;touch-action:none;z-index:3;display:flex;align-items:center;justify-content:center}
+.sh.l{left:0;border-radius:8px 0 0 8px}.sh.r{right:0;border-radius:0 8px 8px 0}
+.sh::after{content:'';width:3px;height:24px;border-radius:2px;background:#3a2a00}
+.seg.drag{overflow:visible}
+.seg.drag[data-tip]::before{content:attr(data-tip);position:absolute;top:-22px;left:50%;transform:translateX(-50%);background:#fff;color:#111;font:700 11px/18px system-ui;padding:0 6px;border-radius:6px;white-space:nowrap;z-index:6}

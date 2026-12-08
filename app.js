@@ -638,6 +638,7 @@ function drawFX(c, W, H, o, t) {
   else if (t.fx === 'grafico') box = drawChart(c, W, H, o, t, k, a);
   else if (t.fx === 'cta') box = drawCTA(c, W, H, o, t, k, a);
   else if (t.fx === 'lista') box = drawList(c, W, H, o, t, k, a);
+  else if (PRO[t.fx]) box = drawPro(c, W, H, o, t, k, a);
   else if (t.fx === 'cam') {
     box = null;
   }
@@ -665,14 +666,20 @@ function autoMotion() {
   if (!visW.length) return false;
   S.texts = S.texts.filter(t => t.kind !== 'fx');
   const B = blocksFromSpeech(), N = Math.min(B.length, 9), add = t => S.texts.push({ id: 'f' + Math.random().toString(36).slice(2, 9), kind: 'fx', x: 0.5, y: 0.66, ...t });
-  const cycle = ['doodle', 'mural', 'vidro', 'anel'];
+  const cycle = ['doodle', 'destaque', 'mural', 'palavras', 'vidro', 'impacto', 'anel'];
+  add({ fx: 'progresso', text: '', t0: 0, t1: total, y: 0.02, c1: cfg.proColor || MX.red });
   add({ fx: 'cam', text: 'CAM · 01', t0: 0, t1: Math.min(total, Math.max(3.5, B[0] ? B[0].o1 * 0.5 : 4)) });
   B.slice(0, N).forEach((b, i) => {
     const ttl = firstPhrase(b.ws, 4), rest = b.ws.slice(ttl.split(' ').length);
     add({ fx: 'titulo', text: ttl, sub: firstPhrase(rest, 5), n: i + 1, N, t0: b.o0, t1: Math.min(b.o0 + 3.2, b.o1), y: 0.1 });
     const kw = keyWords(b.ws).filter(w => w.o0 > b.o0 + 3.3), kind = cycle[i % cycle.length];
     if (!kw.length) return;
-    if (kind === 'doodle') { const w = kw.reduce((m2, w2) => clean(w2.text).length > clean(m2.text).length ? w2 : m2); add({ fx: 'doodle', text: clean(w.text), t0: w.o0, t1: Math.min(b.o1, w.o0 + 1.8) }); }
+    if (kind === 'destaque') { const w0 = kw[0], idx = b.ws.indexOf(w0), seg = b.ws.slice(Math.max(0, idx - 2), idx + 4), key = seg.filter(w => keyWords([w]).length).reduce((m2, w2) => clean(w2.text).length > clean(m2.text).length ? w2 : m2, w0);
+      add({ fx: 'destaque', text: seg.map(w => clean(w.text)).join(' '), sub: clean(key.text), t0: seg[0].o0, t1: Math.min(b.o1, seg[seg.length - 1].o1 + 1.5), y: 0.66 }); }
+    else if (kind === 'palavras') { const idx = b.ws.indexOf(kw[0]), seg = b.ws.slice(idx, idx + 6), items = seg.map(w => ({ text: clean(w.text), o: w.o0 })).filter(x => x.text);
+      if (items.length) add({ fx: 'palavras', text: items.map(x => x.text).join(' '), items, t0: items[0].o - 0.05, t1: Math.min(b.o1, items[items.length - 1].o + 1), y: 0.62 }); }
+    else if (kind === 'impacto') { const w = kw.reduce((m2, w2) => clean(w2.text).length > clean(m2.text).length ? w2 : m2); add({ fx: 'impacto', text: clean(w.text), t0: w.o0, t1: Math.min(b.o1, w.o0 + 1.3), y: 0.5 }); }
+    else if (kind === 'doodle') { const w = kw.reduce((m2, w2) => clean(w2.text).length > clean(m2.text).length ? w2 : m2); add({ fx: 'doodle', text: clean(w.text), t0: w.o0, t1: Math.min(b.o1, w.o0 + 1.8) }); }
     else if (kind === 'mural') { const seen = new Set(), items = []; for (const w of kw) { const c2 = clean(w.text); if (!seen.has(c2.toLowerCase())) { seen.add(c2.toLowerCase()); items.push({ text: c2, o: w.o0 }); } if (items.length === 4) break; }
       add({ fx: 'mural', items, text: items.map(x => x.text).join(' | '), t0: items[0].o, t1: Math.min(b.o1, items[items.length - 1].o + 2), y: 0.62 }); }
     else if (kind === 'vidro') {
@@ -724,6 +731,7 @@ function openMotion(id) {
         if (fx === 'lista') Object.assign(nt, { text: 'Você vai aprender', sub: 'Primeiro item | Segundo item | Terceiro item', y: 0.78, c1: cfg.ctaColor || OR, t1: Math.min(total, t0 + 4.5) });
         if (fx === 'tilt') Object.assign(nt, { text: 'Legendas | Zoom | Edição dinâmica', c1: cfg.ctaColor || OR, t1: Math.min(total, t0 + 4) });
         if (fx === 'contador' || fx === 'grafico') { nt.text = fx === 'contador' ? (nums[0] ? nums[0].shown : '100') : (nums.length >= 2 ? nums.slice(0, 5).map(n2 => n2.shown).join(' | ') : '10 | 25 | 40'); nt.sub = nums[0] ? nums[0].label : ''; nt.y = 0.68; }
+        if (PRO_DEF[fx]) { const dd = PRO_DEF[fx](ws, t0, kw), dur = dd.dur; delete dd.dur; Object.assign(nt, dd); if (dur) nt.t1 = Math.min(total, t0 + dur); nt.c1 = cfg.proColor || MX.red; }
         S.texts.push(nt); commit(); openMotion(nt.id);
       });
       const clr = b.querySelector('#mxClr'); if (clr) clr.onclick = () => { S.texts = S.texts.filter(x => x.kind !== 'fx'); selText = null; commit(); openMotion(); };
@@ -732,15 +740,20 @@ function openMotion(id) {
   }
   selText = t.id; dirty = true;
   if (curOut < t.t0 + 0.3 || curOut >= t.t1) seekOut(Math.min(t.t0 + (t.fx === 'titulo' ? 0.8 : 0.6), t.t1 - 0.05));
-  const hasSub = ['titulo', 'vidro', 'contador', 'grafico', 'lista'].includes(t.fx), orange = ['cta', 'lista', 'tilt'].includes(t.fx);
+  const hasSub = ['titulo', 'vidro', 'contador', 'grafico', 'lista', 'destaque', 'citacao', 'plantao', 'local', 'abertura'].includes(t.fx), orange = ['cta', 'lista', 'tilt'].includes(t.fx) || !!PRO[t.fx];
+  const PH = { palavras: 'Frase (cada palavra entra de uma vez)', destaque: 'Frase', citacao: 'Frase da citação', impacto: 'Palavra de impacto', foco: 'Legenda do foco (opcional)', seta: 'Etiqueta da seta', plantao: 'Título', local: 'Lugar (ex.: São Luís)', reacoes: 'Emojis (ex.: ❤️ 🔥 👏)', abertura: 'Título da abertura' },
+    PH2 = { destaque: 'Palavra destacada (vazio = a mais longa)', citacao: 'Quem falou (ex.: Fabio Huntter)', plantao: 'Linha de baixo (opcional)', local: 'Estado ou bairro (opcional)', abertura: 'Subtítulo (opcional)' };
   sheet(FXS[t.fx][0], `<p class="note">${FXS[t.fx][1]}</p>
-    <input type="text" id="mxT" value="${esc(t.fx === 'grafico' && t.items ? t.items.map(x => x.text).join(' | ') : t.text || '')}" placeholder="${t.fx === 'mural' || t.fx === 'tilt' ? 'Etiquetas separadas por |' : t.fx === 'cta' ? 'Título (ex.: Aula gratuita)' : t.fx === 'lista' ? 'Título (ex.: Você vai aprender)' : t.fx === 'contador' ? 'Número (ex.: R$ 176 MI, 30%, 1.500)' : t.fx === 'grafico' ? 'Valores separados por | (ex.: 10 | 25 | 40)' : 'Texto'}">
-    ${hasSub ? `<input type="text" id="mxS" value="${esc(t.sub || '')}" placeholder="${t.fx === 'lista' ? 'Itens separados por |' : t.fx === 'titulo' ? 'Subtítulo (opcional)' : t.fx === 'contador' || t.fx === 'grafico' ? 'Rótulo (ex.: moradores, investimento)' : 'Segunda linha (opcional)'}">` : ''}
+    <input type="text" id="mxT" value="${esc(t.fx === 'grafico' && t.items ? t.items.map(x => x.text).join(' | ') : t.text || '')}" placeholder="${PH[t.fx] ? PH[t.fx] : t.fx === 'mural' || t.fx === 'tilt' ? 'Etiquetas separadas por |' : t.fx === 'cta' ? 'Título (ex.: Aula gratuita)' : t.fx === 'lista' ? 'Título (ex.: Você vai aprender)' : t.fx === 'contador' ? 'Número (ex.: R$ 176 MI, 30%, 1.500)' : t.fx === 'grafico' ? 'Valores separados por | (ex.: 10 | 25 | 40)' : 'Texto'}">
+    ${hasSub ? `<input type="text" id="mxS" value="${esc(t.sub || '')}" placeholder="${PH2[t.fx] ? PH2[t.fx] : t.fx === 'lista' ? 'Itens separados por |' : t.fx === 'titulo' ? 'Subtítulo (opcional)' : t.fx === 'contador' || t.fx === 'grafico' ? 'Rótulo (ex.: moradores, investimento)' : 'Segunda linha (opcional)'}">` : ''}
     ${t.fx === 'titulo' ? `<div class="row"><label class="fld grow">Número<input type="number" id="mxN" min="1" max="99" value="${t.n || 1}"></label><label class="fld grow">De<input type="number" id="mxNN" min="1" max="99" value="${t.N || 1}"></label></div>` : ''}
     ${t.fx === 'cta' ? `<input type="text" id="mxC" value="${esc(t.chip || '')}" placeholder="Selo de cima (ex.: Acesso liberado)">
       <input type="text" id="mxBt" value="${esc(t.btn || '')}" placeholder="Texto do botão (ex.: Saiba Mais)">
       <input type="text" id="mxBd" value="${esc(t.badge || '')}" placeholder="Aviso no canto (ex.: Corre!) — opcional">
       <div class="row"><label class="fld grow">Cronômetro (minutos, 0 = sem)<input type="number" id="mxTm" min="0" max="99" value="${Math.round((t.timer || 0) / 60)}"></label></div>` : ''}
+    ${t.fx === 'plantao' ? `<input type="text" id="mxTag" value="${esc(t.tag || 'PLANTÃO')}" placeholder="Selo (ex.: PLANTÃO, URGENTE, AGORA)">` : ''}
+    ${t.fx === 'foco' ? range('mxR', 'Tamanho do círculo', 0.1, 0.5, 0.01, t.r || 0.26) : ''}
+    ${t.fx === 'progresso' ? `<div class="row"><button class="chip${t.y < 0.5 ? ' on' : ''}" data-pg="0.02">No topo</button><button class="chip${t.y >= 0.5 ? ' on' : ''}" data-pg="0.98">Embaixo</button><button class="chip" id="mxPall">Vídeo todo</button></div>` : ''}
     ${orange ? `<p class="note">Cor</p><div class="row">${COLORS.concat([OR]).map(cl => `<button class="sw${cl === t.c1 ? ' on' : ''}" data-mc="${cl}" style="background:${cl}"></button>`).join('')}</div>` : ''}
     ${t.fx !== 'titulo' && t.fx !== 'cam' && t.fx !== 'tilt' ? '<p class="note">Dica: arraste o efeito no vídeo para mudar a altura.</p>' : ''}
     <p class="note" id="mxI"></p>
@@ -749,12 +762,16 @@ function openMotion(id) {
     <button class="btn danger wide" id="mxDel">Excluir efeito</button>`, b => {
     const info = () => b.querySelector('#mxI').textContent = `Aparece de ${fmtT(t.t0)} até ${fmtT(Math.min(t.t1, total))}`; info();
     const iT = b.querySelector('#mxT'), iS = b.querySelector('#mxS');
-    iT.oninput = () => { t.text = iT.value; if (t.fx === 'mural' || t.fx === 'grafico') t.items = null; dirty = true; }; iT.onchange = () => commit();
+    iT.oninput = () => { t.text = iT.value; if (t.fx === 'mural' || t.fx === 'grafico' || t.fx === 'palavras') t.items = null; dirty = true; };
+    on(b, '#mxTag', 'input', el => { t.tag = el.value; dirty = true; }); on(b, '#mxTag', 'change', () => commit());
+    on(b, '#mxR', 'input', el => { t.r = +el.value; b.querySelector('#mxRV').textContent = el.value; dirty = true; }); on(b, '#mxR', 'change', () => commit());
+    on(b, '[data-pg]', 'click', el => { t.y = +el.dataset.pg; commit(); openMotion(t.id); });
+    on(b, '#mxPall', 'click', () => { t.t0 = 0; t.t1 = total; commit(); openMotion(t.id); }); iT.onchange = () => commit();
     if (iS) { iS.oninput = () => { t.sub = iS.value; dirty = true; }; iS.onchange = () => commit(); }
     on(b, '#mxN', 'change', el => { t.n = +el.value || 1; commit(); });
     for (const [id2, key] of [['#mxC', 'chip'], ['#mxBt', 'btn'], ['#mxBd', 'badge']]) { const el = b.querySelector(id2); if (el) { el.oninput = () => { t[key] = el.value; dirty = true; }; el.onchange = () => commit(); } }
     on(b, '#mxTm', 'change', el => { t.timer = Math.max(0, +el.value || 0) * 60; commit(); });
-    on(b, '[data-mc]', 'click', el => { t.c1 = el.dataset.mc; cfg.ctaColor = t.c1; saveCfg(); commit(); openMotion(t.id); });
+    on(b, '[data-mc]', 'click', el => { t.c1 = el.dataset.mc; if (PRO[t.fx]) cfg.proColor = t.c1; else cfg.ctaColor = t.c1; saveCfg(); commit(); openMotion(t.id); });
     on(b, '#mxNN', 'change', el => { t.N = +el.value || 1; commit(); });
     b.querySelector('#mxA').onclick = () => { if (curOut >= t.t1 - 0.2) t.t1 = Math.min(total, curOut + 2.5); t.t0 = Math.min(curOut, t.t1 - 0.2); if (t.items) t.items = null; commit(); info(); };
     b.querySelector('#mxB').onclick = () => { if (curOut <= t.t0 + 0.2) return toast('Mova a agulha para depois do começo.'); t.t1 = curOut; commit(); info(); };
@@ -1316,7 +1333,7 @@ const AI_TOOL = {
             tipo: { type: 'string', enum: ['legendas', 'corrigir_palavras', 'moldura', 'tarja', 'texto', 'efeito', 'transicoes', 'zoom', 'marca', 'alterar', 'remover', 'estilo_noticia_auto', 'numeros_auto', 'corte_limpo'] },
             ligar: { type: 'boolean', description: 'legendas/moldura/zoom/marca: ligar ou desligar' },
             estilo: { type: 'string', description: 'legendas: karaoke|marcador|impacto|elegante|classica. moldura: jornal|social|vlog|criativo|neon|cinema|polaroid. transicoes: auto|nenhuma|punch|zoom|zoomout|whip|whipv|spin|shake|glitch|blur|flash|fade. texto: faixa|limpo|contorno. tarja (modelo): barra|duas|jornal|pilula|linha|caixa' },
-            efeito: { type: 'string', enum: ['titulo', 'doodle', 'mural', 'vidro', 'anel', 'cam', 'contador', 'grafico', 'cta', 'lista', 'tilt'], description: 'titulo=título numerado no topo; doodle=palavra rabiscada; mural=até 4 etiquetas (texto separado por |); vidro=texto 3D; anel=zoom com anel + frase; cam=vídeo em card CAM 01; contador=número subindo (ex.: "R$ 176 MI", "35%"); grafico=barras (texto "10 | 25 | 40"); cta=card de chamada com botão/cronômetro; lista=card com itens marcados (itens em linha2 separados por |); tilt=vídeo 3D inclinado com etiquetas (texto separado por |)' },
+            efeito: { type: 'string', enum: ['titulo', 'doodle', 'mural', 'vidro', 'anel', 'cam', 'contador', 'grafico', 'cta', 'lista', 'tilt', 'palavras', 'destaque', 'citacao', 'impacto', 'foco', 'seta', 'plantao', 'progresso', 'local', 'reacoes', 'abertura'], description: 'palavras=tipografia cinética palavra por palavra (texto=frase); destaque=frase com marca-texto (linha2=palavra destacada); citacao=citação (linha2=autor); impacto=tremor+flash+palavra gigante; foco=holofote circular (texto=legenda); seta=seta desenhada com etiqueta; plantao=vinheta de plantão (selo=PLANTÃO/URGENTE, linha2=subtítulo); progresso=barra de progresso no topo; local=alfinete com lugar (linha2=estado); reacoes=emojis subindo (texto=emojis); abertura=abertura cinema com título; titulo=título numerado no topo; doodle=palavra rabiscada; mural=até 4 etiquetas (texto separado por |); vidro=texto 3D; anel=zoom com anel + frase; cam=vídeo em card CAM 01; contador=número subindo (ex.: "R$ 176 MI", "35%"); grafico=barras (texto "10 | 25 | 40"); cta=card de chamada com botão/cronômetro; lista=card com itens marcados (itens em linha2 separados por |); tilt=vídeo 3D inclinado com etiquetas (texto separado por |)' },
             texto: { type: 'string' }, linha2: { type: 'string', description: 'subtítulo / segunda linha / itens da lista / rótulo do contador' },
             inicio: { type: 'number' }, fim: { type: 'number' },
             cor: { type: 'string' }, cor2: { type: 'string', description: 'tarja: cor do fundo' },
@@ -1388,6 +1405,7 @@ async function aiApply(res) {
         if (fx === 'cta') Object.assign(t, { chip: a.selo || '', btn: a.botao || 'Saiba Mais', badge: a.aviso || '', timer: Math.max(0, +a.cronometro_min || 0) * 60, timerLbl: 'Restam', text: a.texto || 'Aula gratuita' });
         if (['cta', 'lista', 'tilt'].includes(fx)) t.c1 = a.cor || cfg.ctaColor || OR;
         if (fx === 'cam' && !t.text) t.text = 'CAM · 01';
+        if (PRO[fx]) { const dd = PRO_DEF[fx]([], t0, []); for (const kk of ['x', 'r', 'tag']) if (dd[kk] != null && t[kk] == null) t[kk] = dd[kk]; if (a.selo) t.tag = a.selo; if (a.altura == null && dd.y != null) t.y = dd.y; t.c1 = a.cor || cfg.proColor || MX.red; if (fx === 'progresso' && a.inicio == null) { t.t0 = 0; t.t1 = total; } }
         S.texts.push(t);
       } else if (a.tipo === 'transicoes') {
         if (a.estilo === 'auto') autoTransitions();
@@ -1757,6 +1775,25 @@ const tlDragEnd = () => {
 };
 tlc.addEventListener('pointerup', tlDragEnd);
 tlc.addEventListener('pointercancel', tlDragEnd);
+/* recortar trechos do vídeo puxando as pontas (trecho selecionado) */
+let segDrag = null;
+tlc.addEventListener('pointerdown', e => {
+  const h = e.target.closest('.sh'); if (!h) return;
+  const i = +h.dataset.i, g = S.segs[i]; if (!g) return;
+  segDrag = { i, sd: h.dataset.sd, x0: e.clientX, s: g.s, e: g.e, el: h.parentElement, left: offs[i] * PPS, moved: false };
+  try { h.setPointerCapture(e.pointerId); } catch (_) { }
+  pause(); e.stopPropagation(); e.preventDefault();
+});
+tlc.addEventListener('pointermove', e => {
+  const D = segDrag; if (!D) return;
+  const dt = (e.clientX - D.x0) / PPS, g = S.segs[D.i]; if (Math.abs(e.clientX - D.x0) > 4) D.moved = true;
+  if (D.sd === 'l') g.s = clamp(D.s + dt, 0, D.e - 0.2); else g.e = clamp(D.e + dt, D.s + 0.2, S.dur);
+  const w = (g.e - g.s) * PPS; D.el.style.width = Math.max(2, w - 2) + 'px';
+  D.el.dataset.tip = D.sd === 'l' ? '⇤ ' + fmtT(g.s) : fmtT(g.e) + ' ⇥'; D.el.classList.add('drag');
+  recalc(); seekOut(D.sd === 'l' ? offs[D.i] + 0.01 : offs[D.i] + (g.e - g.s) - 0.04, true);
+});
+const segEnd = () => { const D = segDrag; segDrag = null; if (D && D.moved) { tlDragged = true; commit(); buildTimeline(); setTimeout(() => tlDragged = false, 60); } };
+tlc.addEventListener('pointerup', segEnd); tlc.addEventListener('pointercancel', segEnd);
 /* emendar áudios */
 function audNeighbors(t) {
   const list = S.texts.filter(x => x.kind === 'aud' && x !== t);
@@ -1775,6 +1812,206 @@ function joinNext(t) {
   } else { next.t0 = Math.min(t.t1, total); next.t1 = Math.min(total, next.t0 + len); toast('O próximo áudio foi encostado no final deste.'); }
   commit();
 }
+
+/* ---------- motion profissional: tipografia cinética, marca-texto, citação, impacto, foco, seta, plantão, progresso, local, reações, abertura ---------- */
+const PRO = {
+  palavras: ['Palavra por palavra', 'Tipografia cinética: as palavras entram grandes no ritmo da fala'],
+  destaque: ['Marca-texto', 'Frase com uma palavra destacada por uma faixa colorida que passa por trás'],
+  citacao: ['Citação', 'Aspas grandes, frase em destaque e o nome de quem falou'],
+  impacto: ['Impacto', 'Tremor na tela, flash e palavra gigante com efeito RGB'],
+  foco: ['Foco (holofote)', 'Escurece em volta e destaca um ponto do vídeo com um círculo e legenda'],
+  seta: ['Seta desenhada', 'Seta feita à mão apontando para um ponto, com etiqueta'],
+  plantao: ['Vinheta de plantão', 'Faixas diagonais varrem a tela e entram o selo e o título'],
+  progresso: ['Barra de progresso', 'Barra no topo mostrando quanto falta do vídeo (prende a atenção)'],
+  local: ['Localização', 'Alfinete de mapa pulando com o nome do lugar'],
+  reacoes: ['Reações', 'Emojis subindo pela lateral da tela'],
+  abertura: ['Abertura cinema', 'Faixas pretas fecham e o título aparece espaçado, estilo filme'],
+};
+Object.assign(FXS, PRO);
+const proCol = t => t.c1 || MX.red;
+function wrapLines(c, txt, maxW, maxL = 3) {
+  const ws = String(txt || '').split(/\s+/).filter(Boolean), L = []; let cur = '';
+  for (const w of ws) { const tst = cur ? cur + ' ' + w : w; if (c.measureText(tst).width > maxW && cur) { L.push(cur); cur = w; } else cur = tst; }
+  if (cur) L.push(cur); return L.slice(0, maxL);
+}
+/* tremor do impacto: mexe o quadro do vídeo já desenhado */
+let shakeCv = null;
+function shakeLayout(W, H, o) {
+  const t = S.texts.find(t => t.kind === 'fx' && t.fx === 'impacto' && o >= t.t0 && o < t.t0 + 0.5); if (!t) return;
+  const d = o - t.t0, k = Math.min(W, H) / 1080, amp = 28 * k * (1 - d / 0.5) ** 2, dx = Math.sin(d * 90) * amp, dy = Math.cos(d * 70) * amp * 0.7;
+  if (!shakeCv) shakeCv = document.createElement('canvas');
+  if (shakeCv.width !== W || shakeCv.height !== H) { shakeCv.width = W; shakeCv.height = H; }
+  shakeCv.getContext('2d').drawImage(cv, 0, 0);
+  ctx.save(); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H); const z = 1.06;
+  ctx.drawImage(shakeCv, dx - W * (z - 1) / 2, dy - H * (z - 1) / 2, W * z, H * z); ctx.restore();
+}
+function drawPro(c, W, H, o, t, k, a) {
+  const d = o - t.t0, y = t.y * H, col = proCol(t), up = s2 => String(s2 || '').toUpperCase();
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  if (t.fx === 'palavras') {
+    let items = t.items && t.items.length ? t.items : null;
+    if (!items) { const ws = String(t.text || '').split(/\s+/).filter(Boolean), span = Math.max(0.4, (Math.min(t.t1, total) - t.t0 - 0.5)) / Math.max(1, ws.length); items = ws.map((w, i) => ({ text: w, o: t.t0 + i * span })); }
+    let cur = -1; items.forEach((it, i) => { if (o >= it.o) cur = i; }); if (cur < 0) return null;
+    for (let j = Math.max(0, cur - 2); j <= cur; j++) {
+      const it = items[j], age = cur - j, p = easeBack((o - it.o) / 0.28), key = clean(it.text).length >= 6 && !STOP.has(clean(it.text).toLowerCase());
+      const fs = (age ? 64 : 140) * k, yy = y - age * 110 * k - (age ? 40 * k : 0);
+      c.save(); c.globalAlpha = a * (age ? 0.55 / age : 1); c.translate(W / 2, yy); const sc = age ? 1 : 0.6 + 0.4 * p; c.scale(sc, sc);
+      const f = fitFont(c, up(it.text), 900, fs, 960 * k);
+      if (!age) { c.fillStyle = 'rgba(0,0,0,.35)'; c.fillText(up(it.text), 6 * k, 8 * k); }
+      c.fillStyle = !age && key ? col : MX.white; c.shadowColor = 'rgba(0,0,0,.6)'; c.shadowBlur = 18 * k; c.fillText(up(it.text), 0, 0); c.restore();
+    }
+    return [60 * k, y - 300 * k, W - 120 * k, 400 * k];
+  }
+  if (t.fx === 'destaque') {
+    const txt = t.text || '', key = (t.sub || '').trim() || txt.split(/\s+/).reduce((m, w) => clean(w).length > clean(m).length ? w : m, '');
+    c.save(); c.globalAlpha = a; c.font = `900 ${78 * k}px ${SANS}`;
+    const lines = wrapLines(c, up(txt), 900 * k, 3), lh = 100 * k, y0 = y - (lines.length - 1) * lh / 2;
+    const ki = lines.findIndex(l => l.includes(up(key)));
+    lines.forEach((ln, i) => {
+      const yy = y0 + i * lh, tw = c.measureText(ln).width, x0 = W / 2 - tw / 2, pin = clamp((d - i * 0.12) / 0.3, 0, 1);
+      c.globalAlpha = a * pin;
+      if (i === ki && key) {
+        const pre = ln.slice(0, ln.indexOf(up(key))), kx = x0 + c.measureText(pre).width, kw = c.measureText(up(key)).width, sw = clamp((d - 0.35) / 0.45, 0, 1);
+        c.fillStyle = col; c.beginPath(); c.moveTo(kx - 14 * k, yy - 46 * k); c.lineTo(kx - 14 * k + (kw + 28 * k) * sw + 8 * k, yy - 50 * k); c.lineTo(kx - 14 * k + (kw + 28 * k) * sw, yy + 44 * k); c.lineTo(kx - 18 * k, yy + 40 * k); c.fill();
+      }
+      c.fillStyle = MX.white; c.shadowColor = 'rgba(0,0,0,.65)'; c.shadowBlur = 16 * k; c.fillText(ln, W / 2, yy + 4 * k); c.shadowBlur = 0;
+      if (i === ki && key && d > 0.5) { const pre = ln.slice(0, ln.indexOf(up(key))), kx = x0 + c.measureText(pre).width; c.textAlign = 'left'; c.fillStyle = ink(col); c.fillText(up(key), kx, yy + 4 * k); c.textAlign = 'center'; }
+    });
+    c.restore(); return [60 * k, y0 - 60 * k, W - 120 * k, lines.length * lh + 30 * k];
+  }
+  if (t.fx === 'citacao') {
+    c.save(); c.globalAlpha = a; c.font = `italic 700 ${62 * k}px ${SERIF}`;
+    const lines = wrapLines(c, t.text, 820 * k, 4), lh = 78 * k, bh = lines.length * lh + (t.sub ? 120 * k : 70 * k) + 60 * k, bw = 940 * k, x0 = (W - bw) / 2, y0 = y - bh / 2, e = easeBack(d / 0.5);
+    c.translate(0, (1 - e) * 60 * k);
+    c.fillStyle = 'rgba(14,11,10,.86)'; rr(c, x0, y0, bw, bh, 26 * k); c.fill();
+    c.fillStyle = col; c.fillRect(x0, y0 + 30 * k, 10 * k, bh - 60 * k);
+    c.font = `900 ${190 * k}px ${SERIF}`; c.fillStyle = col; c.textAlign = 'left'; c.fillText('“', x0 + 30 * k, y0 + 40 * k);
+    c.font = `italic 700 ${62 * k}px ${SERIF}`; c.fillStyle = MX.white;
+    lines.forEach((ln, i) => { c.globalAlpha = a * clamp((d - 0.25 - i * 0.18) / 0.3, 0, 1); c.fillText(ln, x0 + 70 * k, y0 + 90 * k + i * lh); });
+    if (t.sub) { c.globalAlpha = a * clamp((d - 0.4 - lines.length * 0.18) / 0.3, 0, 1); c.font = `800 ${34 * k}px ${SANS}`; c.fillStyle = col; c.fillText('— ' + t.sub, x0 + 70 * k, y0 + bh - 60 * k); }
+    c.restore(); return [x0, y0, bw, bh];
+  }
+  if (t.fx === 'impacto') {
+    if (d < 0.14) { c.save(); c.globalAlpha = (1 - d / 0.14) * 0.85; c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); c.restore(); }
+    const p = clamp(d / 0.22, 0, 1), sc = 2.4 - 1.4 * easeOut(p);
+    c.save(); c.globalAlpha = a; c.translate(W / 2, y); c.scale(sc, sc);
+    const f = fitFont(c, up(t.text), 'italic 900', 150 * k, 900 * k), off = (1 - p) * 18 * k + 5 * k;
+    c.globalCompositeOperation = 'lighter';
+    c.fillStyle = 'rgba(255,0,60,.85)'; c.fillText(up(t.text), -off, 0); c.fillStyle = 'rgba(0,220,255,.85)'; c.fillText(up(t.text), off, 0);
+    c.globalCompositeOperation = 'source-over'; c.fillStyle = MX.white; c.fillText(up(t.text), 0, 0);
+    c.lineWidth = 5 * k; c.strokeStyle = col; c.strokeText(up(t.text), 0, 0);
+    c.restore(); return [60 * k, y - 110 * k, W - 120 * k, 220 * k];
+  }
+  if (t.fx === 'foco') {
+    const cx = t.x * W, cy = y, R0 = (t.r || 0.26) * W, p = easeOut(d / 0.55), R = R0 + (1 - p) * W;
+    c.save(); c.globalAlpha = a;
+    const g = c.createRadialGradient(cx, cy, R * 0.92, cx, cy, R * 1.25); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.72)');
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+    c.strokeStyle = col; c.lineWidth = 6 * k; c.shadowColor = col; c.shadowBlur = 20 * k; c.setLineDash([24 * k, 14 * k]); c.lineDashOffset = -o * 60 * k;
+    c.beginPath(); c.arc(cx, cy, R, 0, 7); c.stroke(); c.setLineDash([]); c.shadowBlur = 0;
+    if (t.text) { c.font = `800 ${38 * k}px ${SANS}`; const tw = c.measureText(t.text).width + 50 * k, ly = Math.min(H - 60 * k, cy + R + 50 * k);
+      c.globalAlpha = a * clamp((d - 0.4) / 0.3, 0, 1); c.fillStyle = col; rr(c, cx - tw / 2, ly - 30 * k, tw, 60 * k, 30 * k); c.fill(); c.fillStyle = ink(col); c.fillText(t.text, cx, ly + 2 * k); }
+    c.restore(); return [cx - R0, cy - R0, R0 * 2, R0 * 2];
+  }
+  if (t.fx === 'seta') {
+    const tx = t.x * W, ty = y, sx = clamp(tx + (t.x > 0.5 ? -300 : 300) * k, 120 * k, W - 120 * k), sy = ty + (t.y > 0.5 ? -320 : 320) * k;
+    const mx = (sx + tx) / 2 + (ty - sy) * 0.25, my = (sy + ty) / 2 - (tx - sx) * 0.25, p = easeOut(d / 0.6);
+    const Q = s2 => [(1 - s2) ** 2 * sx + 2 * (1 - s2) * s2 * mx + s2 * s2 * tx, (1 - s2) ** 2 * sy + 2 * (1 - s2) * s2 * my + s2 * s2 * ty];
+    c.save(); c.globalAlpha = a; c.strokeStyle = col; c.lineWidth = 11 * k; c.lineCap = 'round'; c.lineJoin = 'round'; c.shadowColor = 'rgba(0,0,0,.5)'; c.shadowBlur = 10 * k;
+    const seed = Math.floor(o * 8); c.beginPath();
+    for (let i = 0; i <= 30 * p; i++) { const [px, py] = Q(i / 30); c.lineTo(px + (rnd(seed + i) - 0.5) * 3 * k, py + (rnd(seed + i + 50) - 0.5) * 3 * k); }
+    c.stroke();
+    if (p > 0.9) { const [ax, ay] = Q(0.9), an = Math.atan2(ty - ay, tx - ax), L = 46 * k; c.beginPath(); c.moveTo(tx - Math.cos(an - 0.5) * L, ty - Math.sin(an - 0.5) * L); c.lineTo(tx, ty); c.lineTo(tx - Math.cos(an + 0.5) * L, ty - Math.sin(an + 0.5) * L); c.stroke(); }
+    if (t.text) { c.shadowBlur = 0; c.font = `900 ${44 * k}px ${SANS}`; const tw = c.measureText(up(t.text)).width + 50 * k, ly = sy + (t.y > 0.5 ? -40 : 40) * k, lx = clamp(sx, tw / 2 + 20 * k, W - tw / 2 - 20 * k), q = easeBack(d / 0.4);
+      c.save(); c.translate(lx, ly); c.scale(q, q); c.rotate(-0.04); c.fillStyle = MX.white; rr(c, -tw / 2, -36 * k, tw, 72 * k, 12 * k); c.fill(); c.fillStyle = '#111'; c.fillText(up(t.text), 0, 2 * k); c.restore(); }
+    c.restore(); return [tx - 60 * k, ty - 60 * k, 120 * k, 120 * k];
+  }
+  if (t.fx === 'plantao') {
+    const len = Math.min(t.t1, total) - t.t0, rem = Math.min(t.t1, total) - o, pin = easeOut(d / 0.5), pout = easeOut(rem / 0.45);
+    c.save();
+    for (let i = 0; i < 3; i++) {             // faixas diagonais varrendo
+      const q = clamp((d - i * 0.08) / 0.55, 0, 1), sweep = (easeOut(q) * 2.4 - 1.2) * W;
+      if (q <= 0 || q >= 1) continue;
+      c.save(); c.translate(W / 2 + sweep, H / 2); c.rotate(-0.35); c.fillStyle = i === 1 ? '#fff' : col; c.globalAlpha = 0.95; c.fillRect(-W * 0.18, -H, W * (0.22 - i * 0.05), H * 2); c.restore();
+    }
+    const m = Math.min(pin, pout), e = easeBack(clamp((d - 0.35) / 0.4, 0, 1));
+    if (d > 0.35) {
+      c.globalAlpha = m; const bw = 900 * k, bh = (t.sub ? 230 : 170) * k, x0 = (W - bw) / 2, y0 = y - bh / 2;
+      c.save(); c.translate(W / 2, y); c.scale(0.8 + 0.2 * e, 0.8 + 0.2 * e); c.translate(-W / 2, -y);
+      c.fillStyle = 'rgba(12,10,9,.92)'; rr(c, x0, y0, bw, bh, 18 * k); c.fill();
+      c.fillStyle = col; rr(c, x0, y0, 290 * k, 64 * k, 18 * k); c.fill(); c.fillRect(x0, y0 + 40 * k, 290 * k, 24 * k);
+      c.font = `900 ${34 * k}px ${SANS}`; c.fillStyle = ink(col); c.textAlign = 'left';
+      if (Math.floor(o * 2.5) % 2 === 0) { c.beginPath(); c.arc(x0 + 34 * k, y0 + 33 * k, 10 * k, 0, 7); c.fill(); }
+      c.fillText(up(t.tag || 'PLANTÃO'), x0 + 56 * k, y0 + 34 * k);
+      c.fillStyle = MX.white; fitFont(c, up(t.text), 900, 72 * k, bw - 60 * k); c.fillText(up(t.text), x0 + 30 * k, y0 + 116 * k);
+      if (t.sub) { c.font = `600 ${36 * k}px ${SANS}`; c.fillStyle = MX.gray; c.fillText(t.sub, x0 + 32 * k, y0 + 184 * k); }
+      c.restore();
+    }
+    c.restore(); return [60 * k, y - 120 * k, W - 120 * k, 240 * k];
+  }
+  if (t.fx === 'progresso') {
+    const top = t.y < 0.5, h = 12 * k, yy = top ? 0 : H - h, p = clamp((o - t.t0) / Math.max(0.1, Math.min(t.t1, total) - t.t0), 0, 1);
+    c.save(); c.globalAlpha = 0.9; c.fillStyle = 'rgba(255,255,255,.18)'; c.fillRect(0, yy, W, h);
+    const g = c.createLinearGradient(0, 0, W * p, 0); g.addColorStop(0, col); g.addColorStop(1, MX.salmon);
+    c.fillStyle = g; c.shadowColor = col; c.shadowBlur = 14 * k; c.fillRect(0, yy, W * p, h);
+    c.beginPath(); c.arc(W * p, yy + h / 2, h * 0.9, 0, 7); c.fillStyle = '#fff'; c.fill(); c.restore();
+    return null;
+  }
+  if (t.fx === 'local') {
+    const x = t.x * W, bounce = Math.abs(Math.sin(Math.min(d, 1.2) * 6)) * (1 - Math.min(d, 1.2) / 1.2) * 40 * k, drop = (1 - easeBack(d / 0.45)) * -200 * k;
+    c.save(); c.globalAlpha = a; c.textAlign = 'left';
+    c.font = `900 ${46 * k}px ${SANS}`; const tw = Math.max(c.measureText(up(t.text)).width, t.sub ? (c.font = `600 ${32 * k}px ${SANS}`, c.measureText(t.sub).width) : 0) + 140 * k;
+    const bh = (t.sub ? 130 : 96) * k, bx = clamp(x - 60 * k, 20 * k, W - tw - 20 * k), by = y - bh / 2, sw = easeOut(clamp((d - 0.3) / 0.4, 0, 1));
+    c.save(); c.beginPath(); c.rect(bx, by - 20 * k, tw * sw, bh + 40 * k); c.clip();
+    c.fillStyle = 'rgba(12,10,9,.88)'; rr(c, bx, by, tw, bh, bh / 2); c.fill();
+    c.font = `900 ${46 * k}px ${SANS}`; c.fillStyle = MX.white; c.fillText(up(t.text), bx + 110 * k, by + (t.sub ? 48 : 50) * k);
+    if (t.sub) { c.font = `600 ${32 * k}px ${SANS}`; c.fillStyle = MX.gray; c.fillText(t.sub, bx + 112 * k, by + 98 * k); }
+    c.restore();
+    const px = bx + 55 * k, py = by + bh / 2 - bounce + drop;
+    c.fillStyle = 'rgba(0,0,0,.35)'; c.beginPath(); c.ellipse(px, by + bh / 2 + 34 * k, 22 * k * (1 - bounce / (60 * k)), 7 * k, 0, 0, 7); c.fill();
+    c.fillStyle = col; c.beginPath(); c.arc(px, py - 14 * k, 30 * k, Math.PI * 0.85, Math.PI * 2.15); c.lineTo(px, py + 34 * k); c.closePath(); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(px, py - 14 * k, 11 * k, 0, 7); c.fill();
+    c.restore(); return [bx, by, tw, bh];
+  }
+  if (t.fx === 'reacoes') {
+    const em = [...String(t.text || '❤️ 🔥 👏')].filter(ch => ch.trim()).join('').match(/\p{Extended_Pictographic}(️|‍\p{Extended_Pictographic})*/gu) || ['❤️'];
+    const len = Math.min(t.t1, total) - t.t0, n = Math.round(len * 6), x0 = (t.x > 0.5 ? 0.86 : 0.14) * W;
+    c.save();
+    for (let i = 0; i < n; i++) {
+      const born = i / 6, life = 2.2, age = d - born; if (age < 0 || age > life) continue;
+      const q = age / life, sz = (60 + rnd(i) * 50) * k, xx = x0 + Math.sin(age * 3 + i) * 50 * k + (rnd(i + 9) - 0.5) * 120 * k, yy = H * 0.92 - q * H * 0.6;
+      c.globalAlpha = a * Math.min(1, (1 - q) * 2) * Math.min(1, age * 5); c.font = `${sz}px system-ui, "Apple Color Emoji", "Noto Color Emoji"`;
+      c.save(); c.translate(xx, yy); const s2 = Math.min(1, age * 6); c.scale(s2, s2); c.rotate((rnd(i + 3) - 0.5) * 0.5); c.fillText(em[i % em.length], 0, 0); c.restore();
+    }
+    c.restore(); return null;
+  }
+  if (t.fx === 'abertura') {
+    const rem = Math.min(t.t1, total) - o, m = Math.min(easeOut(d / 0.6), easeOut(rem / 0.5)), bh = H * 0.13 * m;
+    c.save(); c.fillStyle = '#000'; c.fillRect(0, 0, W, bh); c.fillRect(0, H - bh, W, bh);
+    const q = clamp((d - 0.4) / 1.2, 0, 1);
+    c.globalAlpha = Math.min(1, q * 2) * Math.min(1, rem / 0.5);
+    c.font = `300 ${80 * k}px ${SANS}`; if ('letterSpacing' in c) c.letterSpacing = `${(6 + 22 * easeOut(q)) * k}px`;
+    c.fillStyle = MX.white; c.shadowColor = 'rgba(0,0,0,.7)'; c.shadowBlur = 24 * k; fitFont(c, up(t.text), 300, 80 * k, 900 * k); c.fillText(up(t.text), W / 2, y);
+    if (t.sub) { if ('letterSpacing' in c) c.letterSpacing = `${8 * k}px`; c.font = `700 ${30 * k}px ${SANS}`; c.fillStyle = col; c.fillText(up(t.sub), W / 2, y + 80 * k); }
+    if ('letterSpacing' in c) c.letterSpacing = '0px';
+    c.globalAlpha = Math.min(1, q * 2) * 0.8; c.fillStyle = col; const lw = 260 * k * easeOut(q); c.fillRect(W / 2 - lw / 2, y - 80 * k, lw, 4 * k);
+    c.restore(); return [80 * k, y - 120 * k, W - 160 * k, 240 * k];
+  }
+  return null;
+}
+const PRO_DEF = {        // padrões ao adicionar no ponto da agulha
+  palavras: (ws, t0) => { const it = wordsIn(t0, t0 + 3.5).slice(0, 8).map(v => ({ text: clean(v.text), o: v.o0 })).filter(x => x.text); return { text: it.map(x => x.text).join(' ') || 'SUA FRASE AQUI', items: it.length ? it : null, y: 0.62, t1: Math.min(total, (it.length ? it[it.length - 1].o : t0 + 2.5) + 1.2) }; },
+  destaque: ws => ({ text: ws.slice(0, 6).join(' ') || 'Frase com palavra importante', sub: '', y: 0.66, dur: 3 }),
+  citacao: ws => ({ text: ws.slice(0, 12).join(' ') || 'Escreva aqui a frase', sub: 'Fabio Huntter', y: 0.62, dur: 4.5 }),
+  impacto: (ws, t0, kw) => ({ text: kw[0] || ws[0] || 'ATENÇÃO', y: 0.5, dur: 1.4 }),
+  foco: () => ({ text: 'Olha aqui', x: 0.5, y: 0.42, r: 0.26, dur: 3 }),
+  seta: () => ({ text: 'Repare', x: 0.62, y: 0.42, dur: 3 }),
+  plantao: ws => ({ text: ws.slice(0, 5).join(' ') || 'Notícia urgente', sub: 'TV Huntter News', tag: 'PLANTÃO', y: 0.7, dur: 3.5 }),
+  progresso: () => ({ text: '', y: 0.02, t0: 0, t1: total }),
+  local: () => ({ text: 'São Luís', sub: 'Maranhão', x: 0.06, y: 0.17, dur: 4 }),
+  reacoes: () => ({ text: '❤️ 🔥 👏 😂', x: 0.86, y: 0.8, dur: 4 }),
+  abertura: ws => ({ text: ws.slice(0, 3).join(' ') || 'TV Huntter News', sub: 'Apresenta', y: 0.48, dur: 4 }),
+};
 
 /* ---------- molduras ---------- */
 const FRAMES = {
@@ -2206,6 +2443,7 @@ function draw(paint) {
   drawImgs(W, H, o);
   camLayout(W, H, o);
   tiltLayout(W, H, o);
+  shakeLayout(W, H, o);
   drawFrame(ctx, W, H, o);
   drawCaps(ctx, W, H, o);
   drawTexts(ctx, W, H, o);
@@ -2300,6 +2538,7 @@ function buildTimeline() {
       c.width = Math.max(1, Math.round(cw * dpr)); c.height = Math.round(62 * dpr); c.style.width = cw + 'px';
       c._d = { g, x, cw, dpr }; el.appendChild(c); segCanvases.push(c);
     }
+    if (i === sel) for (const sd of ['l', 'r']) { const h = document.createElement('div'); h.className = 'sh ' + sd; h.dataset.i = i; h.dataset.sd = sd; el.appendChild(h); }
     frag.appendChild(el);
     if (i > 0 && g.tr) { const m = document.createElement('div'); m.className = 'trm'; m.style.left = offs[i] * PPS + 'px'; frag.appendChild(m); }
   });
@@ -2353,7 +2592,7 @@ tlc.addEventListener('click', e => {
   if (e.target.closest('.cap')) return openCaps('edit');
   const sg = e.target.closest('.seg'); if (!sg) return;
   sel = sel === +sg.dataset.i ? -1 : +sg.dataset.i;
-  tlc.querySelectorAll('.seg').forEach(el => el.classList.toggle('sel', +el.dataset.i === sel));
+  buildTimeline(); if (sel >= 0) toast('Trecho selecionado: puxe as pontas amarelas para cortar o começo ou o fim.', 3500);
 });
 
 /* ---------- toque no vídeo (arrastar textos / tocar para reproduzir) ---------- */
