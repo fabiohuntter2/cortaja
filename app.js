@@ -619,7 +619,7 @@ function fitFont(c, txt, weight, size, maxW, fam = SANS) {
   while (f > 20 && c.measureText(txt).width > maxW) { f -= 2; c.font = `${weight} ${f}px ${fam}`; }
   return f;
 }
-const logoOff = (W, H) => logoReady() ? logoSize(W, H)[1] + Math.min(W, H) * 0.02 : 0;
+const logoOff = (W, H) => { if (!logoReady()) return 0; const [, y, , h] = logoRect(W, H); return y < H * 0.18 ? y + h + Math.min(W, H) * 0.02 - Math.min(W, H) * 0.035 : 0; };
 function fxFade(o, t, inD = 0.25, outD = 0.3) { return clamp(Math.min((o - t.t0) / inD, (t.t1 - o) / outD), 0, 1); }
 
 /* zoom de empurrão do efeito "anel" */
@@ -1138,6 +1138,7 @@ let imgDrag = null;
 cv.addEventListener('pointerdown', e => {
   if (exporting) return;
   const [x, y] = cvPos(e), W = cv.width, H = cv.height, o = curOut;
+  if (logoReady()) { const [lx, ly, lw, lh] = logoRect(W, H); if (x >= lx - 6 && x <= lx + lw + 30 && y >= ly - 6 && y <= ly + lh + 30) return; }   // a marca fica por cima
   let t = selText && S.texts.find(q => q.id === selText && q.kind === 'img' && q.mode === 'livre'), hd = null;
   if (t) { const { hs, k } = imgHandles(t, W, H); hd = hs.find(h => Math.hypot(h.p[0] - x, h.p[1] - y) < 34 * k + 14); }
   if (!hd) {
@@ -2457,13 +2458,59 @@ function logoSize(W, H) {                       // largura e altura do logo na t
   if (useOwn()) { const r = ownLogo.naturalHeight / ownLogo.naturalWidth, h = Math.min(w * r, sm * 0.3); return [h / r, h]; }
   return [w, w * MARCA.fh / MARCA.fw];
 }
-function drawLogo(c, W, H, o) {
-  const L = cfg.logo; if (!logoReady()) return;
-  const sm = Math.min(W, H), [w, h] = logoSize(W, H), m = Math.max(sm * 0.035, frameInset(W, H) + sm * 0.015), x = L.pos === 'tl' ? m : W - w - m;
-  if (useOwn()) { c.save(); c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = sm * 0.012; c.drawImage(ownLogo, x, m, w, h); c.restore(); return; }
-  const k = Math.floor(o * MARCA.fps) % MARCA.n, sx = (k % MARCA.cols) * MARCA.fw, sy = Math.floor(k / MARCA.cols) * MARCA.fh;
-  c.drawImage(marcaImg, sx, sy, MARCA.fw, MARCA.fh, x, m, w, h);
+/* lugar do logo: posição livre (cx, cy = centro em frações do quadro) ou um dos cantos */
+function logoRect(W, H) {
+  const L = cfg.logo, sm = Math.min(W, H), [w, h] = logoSize(W, H), m = Math.max(sm * 0.035, frameInset(W, H) + sm * 0.015);
+  if (L.cx != null && L.cy != null) return [clamp(L.cx * W - w / 2, 0, W - w), clamp(L.cy * H - h / 2, 0, H - h), w, h];
+  return [L.pos === 'tl' ? m : W - w - m, m, w, h];
 }
+let logoSel = false, logoDrag = null;
+function drawLogo(c, W, H, o) {
+  if (!logoReady()) return;
+  const sm = Math.min(W, H), [x, y, w, h] = logoRect(W, H);
+  if (useOwn()) { c.save(); c.shadowColor = 'rgba(0,0,0,.35)'; c.shadowBlur = sm * 0.012; c.drawImage(ownLogo, x, y, w, h); c.restore(); }
+  else { const k = Math.floor(o * MARCA.fps) % MARCA.n, sx = (k % MARCA.cols) * MARCA.fw, sy = Math.floor(k / MARCA.cols) * MARCA.fh; c.drawImage(marcaImg, sx, sy, MARCA.fw, MARCA.fh, x, y, w, h); }
+  if ((logoSel || logoDrag) && !exporting) {
+    const k = sm / 1080; c.save(); c.strokeStyle = '#fff'; c.lineWidth = 3 * k + 1; c.setLineDash([10 * k + 3, 7 * k + 3]); c.strokeRect(x - 4, y - 4, w + 8, h + 8); c.setLineDash([]);
+    c.fillStyle = '#fff'; c.strokeStyle = '#111'; c.lineWidth = 2 * k + 1; c.beginPath(); c.arc(x + w + 4, y + h + 4, 17 * k + 4, 0, 7); c.fill(); c.stroke(); c.restore();
+  }
+}
+/* arrastar a marca no vídeo: o meio move, a bolinha do canto muda o tamanho */
+cv.addEventListener('pointerdown', e => {
+  if (exporting || !logoReady()) return;
+  const [px, py] = cvPos(e), W = cv.width, H = cv.height, [x, y, w, h] = logoRect(W, H), k = Math.min(W, H) / 1080;
+  const corner = logoSel && Math.hypot(px - (x + w + 4), py - (y + h + 4)) < 34 * k + 14;
+  if (!corner && !(px >= x - 6 && px <= x + w + 6 && py >= y - 6 && py <= y + h + 6)) { if (logoSel) { logoSel = false; dirty = true; } return; }
+  e.stopImmediatePropagation(); pause();
+  logoDrag = { mode: corner ? 'size' : 'move', px, py, x, y, w, size: cfg.logo.size, moved: false };
+  try { cv.setPointerCapture(e.pointerId); } catch (_) { }
+}, true);
+cv.addEventListener('pointermove', e => {
+  const D = logoDrag; if (!D) return;
+  const [px, py] = cvPos(e), W = cv.width, H = cv.height, L = cfg.logo;
+  if (!D.moved && Math.hypot(px - D.px, py - D.py) < 8) return;
+  D.moved = true; e.stopImmediatePropagation();
+  if (D.mode === 'move') {
+    const [, , w, h] = logoRect(W, H);
+    let cx = (D.x + w / 2 + px - D.px) / W, cy = (D.y + h / 2 + py - D.py) / H;
+    if (Math.abs(cx - 0.5) < 0.015) cx = 0.5;                    // encaixa no centro
+    L.cx = clamp(cx, w / 2 / W, 1 - w / 2 / W); L.cy = clamp(cy, h / 2 / H, 1 - h / 2 / H);
+  } else {
+    const nw = Math.max(40, D.w + (px - D.px)), sm = Math.min(W, H);
+    if (L.cx == null) { const [x, y, w, h] = logoRect(W, H); L.cx = (x + w / 2) / W; L.cy = (y + h / 2) / H; }
+    const [x0, y0] = [D.x, D.y]; L.size = clamp(D.size * nw / D.w, 0.06, 0.8);
+    const [, , w2, h2] = logoRect(W, H); L.cx = (x0 + w2 / 2) / W; L.cy = (y0 + h2 / 2) / H;   // o canto de cima fica parado
+  }
+  dirty = true;
+  const sl = $('#lgS'); if (sl) { sl.value = L.size; const v = $('#lgSV'); if (v) v.textContent = (+L.size).toFixed(2); }
+}, true);
+const logoUp = e => {
+  const D = logoDrag; if (!D) return; logoDrag = null; e.stopImmediatePropagation();
+  if (D.moved) { saveCfg(); logoSel = true; dirty = true; }
+  else if (logoSel && !$('#sheet').hidden && $('#shTitle').textContent === 'Marca') dirty = true;
+  else { logoSel = true; openMarca(); }
+};
+cv.addEventListener('pointerup', logoUp, true); cv.addEventListener('pointercancel', logoUp, true);
 function shrinkLogo(file) {                     // mantém a transparência (PNG) e reduz para caber no celular
   return new Promise((res, rej) => {
     const url = URL.createObjectURL(file), im = new Image();
@@ -2494,7 +2541,7 @@ function pickLogo() {
   inp.click();
 }
 function openMarca() {
-  pause();
+  pause(); logoSel = !!cfg.logo.on; dirty = true;
   const L = cfg.logo;
   const hasOwn = !!ownLogo.naturalWidth;
   sheet('Marca', `<p>Coloque o logo da sua empresa no canto de cima dos vídeos, inclusive no exportado. Você escolhe se aparece ou não.</p>
@@ -2505,13 +2552,20 @@ function openMarca() {
       <button class="chip" id="lgRm">Remover minha marca</button>`
       : `<button class="btn wide" id="lgUp">Enviar o logo da minha empresa</button>
       <p class="note">Use de preferência um PNG com fundo transparente. A imagem fica guardada só neste celular.</p>`) : ''}
-    ${L.on ? `<div class="row">${[['tl', 'Canto esquerdo'], ['tr', 'Canto direito']].map(([k, n]) => `<button class="chip${L.pos === k ? ' on' : ''}" data-lp="${k}">${n}</button>`).join('')}</div>
+    ${L.on ? `<p class="note">Arraste a marca no próprio vídeo para colocar onde quiser. Puxe a bolinha do canto para mudar o tamanho.</p>
+    <div class="row">${[['tl', 'Canto esquerdo'], ['tr', 'Canto direito'], ['bl', 'Embaixo esq.'], ['br', 'Embaixo dir.'], ['tc', 'Centro em cima']].map(([k, n]) => `<button class="chip${L.cx == null && L.pos === k ? ' on' : ''}" data-lp="${k}">${n}</button>`).join('')}</div>
     ${range('lgS', 'Tamanho', 0.15, 0.5, 0.01, L.size)}` : ''}`, b => {
     b.querySelector('#lgT').onclick = () => { if (!L.on && L.src === 'own' && !ownLogo.naturalWidth) return pickLogo(); L.on = !L.on; saveCfg(); dirty = true; openMarca(); };
     on(b, '[data-ls]', 'click', el => { L.src = el.dataset.ls; if (L.src === 'own' && !ownLogo.naturalWidth) { saveCfg(); return pickLogo(); } saveCfg(); dirty = true; openMarca(); });
     on(b, '#lgUp', 'click', () => pickLogo());
     on(b, '#lgRm', 'click', () => { if (!confirm('Remover a sua marca deste celular?')) return; try { localStorage.removeItem('cortaja-logo'); } catch (e) { } ownLogo.removeAttribute('src'); L.src = 'tv'; L.on = false; saveCfg(); dirty = true; openMarca(); });
-    on(b, '[data-lp]', 'click', el => { L.pos = el.dataset.lp; saveCfg(); dirty = true; openMarca(); });
+    on(b, '[data-lp]', 'click', el => {
+      const p2 = el.dataset.lp; delete L.cx; delete L.cy;
+      if (p2 === 'tl' || p2 === 'tr') L.pos = p2;
+      else { const W = cv.width, H = cv.height, [, , w, h] = logoRect(W, H), m = Math.min(W, H) * 0.05; L.pos = p2 === 'bl' ? 'tl' : 'tr';
+        L.cx = p2 === 'tc' ? 0.5 : p2 === 'bl' ? (m + w / 2) / W : 1 - (m + w / 2) / W; L.cy = p2 === 'tc' ? (m + h / 2) / H : 1 - (m * 3.2 + h / 2) / H; }
+      saveCfg(); logoSel = true; dirty = true; openMarca();
+    });
     on(b, '#lgS', 'input', el => { L.size = +el.value; b.querySelector('#lgSV').textContent = el.value; dirty = true; });
     on(b, '#lgS', 'change', () => saveCfg());
   });
@@ -2738,10 +2792,11 @@ cv.addEventListener('pointercancel', () => { drag = null; if (capDrag) { capDrag
 let sheetClose = null;
 function sheet(title, html, mount) {
   if (sheetClose) { const f = sheetClose; sheetClose = null; f(); }
+  if (title !== 'Marca' && logoSel) { logoSel = false; dirty = true; }
   $('#shTitle').textContent = title; $('#shBody').innerHTML = html; $('#sheet').hidden = false;
   if (mount) mount($('#shBody'));
 }
-function closeSheet() { cropId = null; $('#sheet').hidden = true; if (sheetClose) { const f = sheetClose; sheetClose = null; f(); } if (selText) { selText = null; dirty = true; } }
+function closeSheet() { cropId = null; if (logoSel) { logoSel = false; dirty = true; } $('#sheet').hidden = true; if (sheetClose) { const f = sheetClose; sheetClose = null; f(); } if (selText) { selText = null; dirty = true; } }
 $('#shClose').onclick = closeSheet;
 const on = (root, sel, ev, fn) => root.querySelectorAll(sel).forEach(el => el.addEventListener(ev, e => fn(el, e)));
 const range = (id, label, min, max, step, val, unit = '') =>
