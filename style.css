@@ -136,3 +136,9 @@ textarea:focus,input[type=text]:focus{border-color:var(--acc)}
 .sh::after{content:'';width:3px;height:24px;border-radius:2px;background:#3a2a00}
 .seg.drag{overflow:visible}
 .seg.drag[data-tip]::before{content:attr(data-tip);position:absolute;top:-22px;left:50%;transform:translateX(-50%);background:#fff;color:#111;font:700 11px/18px system-ui;padding:0 6px;border-radius:6px;white-space:nowrap;z-index:6}
+
+.cap{touch-action:none;cursor:grab}
+.cap.drag{outline:2px solid #fff;outline-offset:-2px;overflow:visible;z-index:5}
+.cap.drag[data-tip]::after{content:attr(data-tip);position:absolute;left:50%;top:-22px;transform:translateX(-50%);background:#fff;color:#111;font:700 11px/18px system-ui;padding:0 6px;border-radius:6px;white-space:nowrap}
+.tlzoom{position:absolute;right:6px;top:4px;display:flex;gap:4px;z-index:8}
+.tlzoom button{width:30px;height:26px;border-radius:8px;border:1px solid rgba(255,255,255,.15);background:rgba(20,22,30,.85);color:#fff;font:700 16px/1 system-ui}

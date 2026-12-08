@@ -3,7 +3,7 @@
 
 const $ = s => document.querySelector(s);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const PPS = 56;            // pixels por segundo na linha do tempo
+let PPS = 56;            // pixels por segundo na linha do tempo
 const FR = 0.02;           // janela de análise de áudio (s)
 const SR = 16000;          // taxa do áudio analisado
 
@@ -34,6 +34,7 @@ const ICON = {
   pausas: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4M9.5 2.5h5"/></svg>',
   legendas: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M10 10.5a2 2 0 1 0 0 3M16.5 10.5a2 2 0 1 0 0 3"/></svg>',
   texto: '<svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>',
+  cor: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>',
   trans: '<svg viewBox="0 0 24 24"><rect x="2.5" y="6" width="7" height="12" rx="2"/><rect x="14.5" y="6" width="7" height="12" rx="2"/><path d="M12 3v18"/></svg>',
   zoom: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5M11 8v6M8 11h6"/></svg>',
   dividir: '<svg viewBox="0 0 24 24"><path d="M12 3v18M8 7H4v10h4M16 7h4v10h-4"/></svg>',
@@ -49,7 +50,7 @@ const ICON = {
 
 const TOOLS = [
   ['ia', 'IA'], ['limpo', 'Corte limpo'], ['legendas', 'Legendas'], ['motion', 'Motion'], ['imagem', 'Imagem'], ['audio', 'Áudio'], ['moldura', 'Moldura'], ['tarja', 'Tarjas'], ['texto', 'Texto'],
-  ['trans', 'Transições'], ['marca', 'Marca'], ['zoom', 'Zoom'], ['pausas', 'Pausas'], ['dividir', 'Dividir'], ['excluir', 'Excluir'],
+  ['trans', 'Transições'], ['cor', 'Cor'], ['marca', 'Marca'], ['zoom', 'Zoom'], ['pausas', 'Pausas'], ['dividir', 'Dividir'], ['excluir', 'Excluir'],
 ];
 const FORMATS = { orig: ['Original', 0], '9:16': ['9:16 Reels', 9 / 16], '4:5': ['4:5 Feed', 4 / 5], '1:1': ['1:1', 1], '16:9': ['16:9', 16 / 9] };
 const CAPSTYLES = {
@@ -83,7 +84,7 @@ const S = {
   fmt: 'orig',
   frame: { on: false, style: 'jornal', color: '#e11d2a', text: '', tag: 'URGENTE' },
 };
-const SAVED = ['segs', 'words', 'texts', 'caps', 'zoom', 'fmt', 'frame', 'vidVol'];
+const SAVED = ['segs', 'words', 'texts', 'caps', 'zoom', 'fmt', 'frame', 'vidVol', 'color'];
 let offs = [], total = 0, groups = [], zplan = [], visW = [];
 let curSeg = 0, curOut = 0, playing = false, exporting = false, dirty = true, pendingT = null;
 let sel = -1, selText = null, hist = [], hi = -1;
@@ -487,7 +488,8 @@ function buildGroups() {
     const mid = (w.t0 + w.t1) / 2, i = S.segs.findIndex(g => mid >= g.s && mid <= g.e);
     if (i < 0) continue;
     const g = S.segs[i], o0 = offs[i] + Math.max(w.t0, g.s) - g.s, o1 = offs[i] + Math.min(w.t1, g.e) - g.s;
-    vis.push({ w, text: w.text, o0, o1: Math.max(o1, o0 + 0.04) });
+    const so = S.caps.off || 0;                 // sincronia geral das legendas
+    vis.push({ w, text: w.text, o0: Math.max(0, o0 + so), o1: Math.max(o1 + so, o0 + so + 0.04) });
   }
   visW = vis;
   let cur = null, chars = 0;
@@ -1841,6 +1843,8 @@ function snapT(v, t) {                         // encaixa na agulha e nas pontas
   for (const x of S.texts) if (x !== t && (x.kind === 'aud') === (t.kind === 'aud')) cands.push(x.t0, Math.min(x.t1, total));
   let best = v, bd = SNAP;
   for (const c of cands) { const d = Math.abs(c - v); if (d < bd) { bd = d; best = c; } }
+  if (best !== v && best !== snapT.last) { try { navigator.vibrate && navigator.vibrate(8); } catch (e) { } }
+  snapT.last = best !== v ? best : null;
   return best;
 }
 tlc.addEventListener('pointerdown', e => {
@@ -2125,6 +2129,120 @@ const PRO_DEF = {        // padrões ao adicionar no ponto da agulha
   reacoes: () => ({ text: '❤️ 🔥 👏 😂', x: 0.86, y: 0.8, dur: 4 }),
   abertura: ws => ({ text: ws.slice(0, 3).join(' ') || 'TV Huntter News', sub: 'Apresenta', y: 0.48, dur: 4 }),
 };
+
+/* ---------- legendas soltas na linha do tempo: arrastar para acertar com a fala ---------- */
+let capTl = null;
+tlc.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.cap'); if (!el || !S.words) return;
+  const g = groups[+el.dataset.gi]; if (!g) return;
+  const r = el.getBoundingClientRect(), x = e.clientX - r.left, edge = Math.min(20, r.width * 0.3);
+  const mode = r.width < 36 ? 'm' : x < edge ? 'l' : x > r.width - edge ? 'r' : 'm';
+  const ws = g.ws.map(v => v.w), gi2 = +el.dataset.gi, pg2 = groups[gi2 - 1], ng = groups[gi2 + 1];
+  const lo = pg2 ? pg2.ws[pg2.ws.length - 1].w.t1 + 0.02 : 0, hi = ng ? ng.ws[0].w.t0 - 0.02 : S.dur;
+  capTl = { el, g, ws, mode, lo, hi, x0: e.clientX, orig: ws.map(w => [w.t0, w.t1]), gs: ws[0].t0, ge: ws[ws.length - 1].t1, o0: g.o0, o1: g.o1, moved: false };
+  try { el.setPointerCapture(e.pointerId); } catch (_) { }
+  e.stopPropagation();
+});
+tlc.addEventListener('pointermove', e => {
+  const D = capTl; if (!D) return;
+  const dx = e.clientX - D.x0; if (!D.moved && Math.abs(dx) < 6) return;
+  if (!D.moved) { D.moved = true; pause(); D.el.classList.add('drag'); }
+  e.preventDefault();
+  const dt = dx / PPS;
+  let ns = D.gs, ne = D.ge;
+  // cada frase anda até encostar na vizinha (o que se vê na linha do tempo é o que aparece no vídeo)
+  if (D.mode === 'm') { const sh = clamp(dt, D.lo - D.gs, D.hi - D.ge); ns += sh; ne += sh; }
+  else if (D.mode === 'l') ns = clamp(D.gs + dt, D.lo, D.ge - 0.15); else ne = clamp(D.ge + dt, D.gs + 0.15, D.hi);
+  const k = (ne - ns) / Math.max(0.01, D.ge - D.gs);
+  D.ws.forEach((w, i) => { w.t0 = ns + (D.orig[i][0] - D.gs) * k; w.t1 = ns + (D.orig[i][1] - D.gs) * k; });
+  const o0 = D.o0 + (ns - D.gs), o1 = D.o0 + (ne - D.gs);
+  D.el.style.left = o0 * PPS + 'px'; D.el.style.width = Math.max(4, (o1 - o0) * PPS - 2) + 'px';
+  const sh = ns - D.gs; D.el.dataset.tip = D.mode === 'm' ? (sh >= 0 ? '+' : '') + sh.toFixed(2).replace('.', ',') + ' s' : D.mode === 'l' ? '⇤ ' + fmtT(o0) : fmtT(o1) + ' ⇥';
+  buildGroups(); dirty = true;
+  if (!playing) seekOut(Math.max(0, D.mode === 'r' ? o1 - 0.05 : o0 + 0.02), true);
+});
+const capTlEnd = () => { const D = capTl; capTl = null; if (D && D.moved) { tlDragged = true; commit(); setTimeout(() => tlDragged = false, 60); } };
+tlc.addEventListener('pointerup', capTlEnd); tlc.addEventListener('pointercancel', capTlEnd);
+
+/* ---------- zoom da linha do tempo ---------- */
+function tlZoom(f) {
+  const n = clamp(Math.round(PPS * f), 14, 240); if (n === PPS) return;
+  PPS = n; buildTimeline(); tl.scrollLeft = curOut * PPS; toast(`Zoom da linha do tempo: ${Math.round(PPS / 56 * 100)}%`, 1200);
+}
+(() => {
+  const z = document.createElement('div'); z.className = 'tlzoom';
+  z.innerHTML = '<button aria-label="Diminuir zoom">−</button><button aria-label="Aumentar zoom">+</button>';
+  z.children[0].onclick = () => tlZoom(1 / 1.5); z.children[1].onclick = () => tlZoom(1.5);
+  $('#tlWrap').appendChild(z);
+  // pinça com dois dedos na linha do tempo
+  const pts = new Map(); let d0 = 0, p0 = 0;
+  tl.addEventListener('touchstart', e => { if (e.touches.length === 2) { d0 = Math.abs(e.touches[0].clientX - e.touches[1].clientX); p0 = PPS; } }, { passive: true });
+  tl.addEventListener('touchmove', e => {
+    if (e.touches.length !== 2 || !d0) return;
+    const d = Math.abs(e.touches[0].clientX - e.touches[1].clientX), n = clamp(Math.round(p0 * d / d0), 14, 240);
+    if (Math.abs(n - PPS) >= 4) { PPS = n; buildTimeline(); tl.scrollLeft = curOut * PPS; }
+  }, { passive: true });
+  tl.addEventListener('touchend', () => { d0 = 0; }, { passive: true });
+  tl.addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); tlZoom(e.deltaY < 0 ? 1.15 : 1 / 1.15); } }, { passive: false });
+})();
+
+/* ---------- cor do vídeo: filtros e ajustes ---------- */
+const COLOR_PRESETS = {
+  original: ['Original', { b: 1, c: 1, s: 1, temp: 0, vig: 0, fade: 0 }],
+  noticia: ['Notícia', { b: 1.03, c: 1.08, s: 1.1, temp: 0, vig: 0.15, fade: 0 }],
+  vivo: ['Vivo', { b: 1.04, c: 1.12, s: 1.4, temp: 0.05, vig: 0, fade: 0 }],
+  cinema: ['Cinema', { b: 0.96, c: 1.18, s: 0.88, temp: -0.12, vig: 0.4, fade: 0.05 }],
+  quente: ['Quente', { b: 1.03, c: 1.05, s: 1.12, temp: 0.35, vig: 0.1, fade: 0 }],
+  frio: ['Frio', { b: 1.01, c: 1.06, s: 1, temp: -0.35, vig: 0.1, fade: 0 }],
+  dramatico: ['Dramático', { b: 0.94, c: 1.32, s: 1.05, temp: 0, vig: 0.55, fade: 0 }],
+  vintage: ['Vintage', { b: 1.05, c: 0.9, s: 0.75, temp: 0.25, vig: 0.3, fade: 0.18 }],
+  pb: ['Preto e branco', { b: 1.02, c: 1.18, s: 0, temp: 0, vig: 0.25, fade: 0 }],
+};
+const CF_OK = 'filter' in CanvasRenderingContext2D.prototype;
+const colorOf = () => S.color || COLOR_PRESETS.original[1];
+function colorFilter() {
+  const C = colorOf(); if (!CF_OK) return '';
+  if (C.b === 1 && C.c === 1 && C.s === 1) return '';
+  return `brightness(${C.b}) contrast(${C.c}) saturate(${C.s})`;
+}
+function colorPass(W, H) {                       // temperatura, desbotado e vinheta por cima do vídeo
+  const C = colorOf();
+  if (C.temp) { ctx.save(); ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = Math.min(0.6, Math.abs(C.temp)); ctx.fillStyle = C.temp > 0 ? '#ff9a2e' : '#2e8bff'; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+  if (C.fade) { ctx.save(); ctx.globalCompositeOperation = 'lighten'; ctx.fillStyle = `rgba(40,36,32,${C.fade * 2})`; ctx.fillRect(0, 0, W, H); ctx.restore(); }
+  if (C.vig) { const g = ctx.createRadialGradient(W / 2, H * 0.45, Math.min(W, H) * 0.35, W / 2, H * 0.45, Math.hypot(W, H) * 0.6); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,0,${C.vig})`); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+}
+function openColor() {
+  pause();
+  const C = { ...colorOf() };
+  const cur = Object.entries(COLOR_PRESETS).find(([, v]) => JSON.stringify(v[1]) === JSON.stringify(C));
+  sheet('Cor', `<p class="note">Filtros e ajustes de cor do vídeo (as imagens, textos e marca não mudam).</p>
+    <div class="row">${Object.entries(COLOR_PRESETS).map(([k, v]) => `<button class="chip${cur && cur[0] === k ? ' on' : ''}" data-cp="${k}">${v[0]}</button>`).join('')}</div>
+    ${range('ccB', 'Brilho', 0.6, 1.4, 0.01, C.b)}${range('ccC', 'Contraste', 0.6, 1.6, 0.01, C.c)}${range('ccS', 'Saturação (cor)', 0, 2, 0.01, C.s)}
+    ${range('ccT', 'Temperatura (frio ↔ quente)', -0.6, 0.6, 0.01, C.temp)}${range('ccF', 'Desbotado', 0, 0.3, 0.01, C.fade)}${range('ccV', 'Vinheta (bordas escuras)', 0, 0.8, 0.01, C.vig)}
+    ${CF_OK ? '' : '<p class="note">Neste navegador, brilho, contraste e saturação não estão disponíveis; temperatura, desbotado e vinheta funcionam.</p>'}
+    <button class="chip" id="ccCmp">Segure para ver o original</button>`, b => {
+    on(b, '[data-cp]', 'click', el => { S.color = { ...COLOR_PRESETS[el.dataset.cp][1] }; commit(); dirty = true; openColor(); });
+    const map = { ccB: 'b', ccC: 'c', ccS: 's', ccT: 'temp', ccF: 'fade', ccV: 'vig' };
+    on(b, '#ccB,#ccC,#ccS,#ccT,#ccF,#ccV', 'input', el => { S.color = { ...colorOf(), [map[el.id]]: +el.value }; b.querySelector('#' + el.id + 'V').textContent = el.value; dirty = true; });
+    on(b, '#ccB,#ccC,#ccS,#ccT,#ccF,#ccV', 'change', () => commit());
+    const cmp = b.querySelector('#ccCmp'); let keep = null;
+    cmp.onpointerdown = () => { keep = S.color; S.color = null; dirty = true; };
+    cmp.onpointerup = cmp.onpointerleave = cmp.onpointercancel = () => { if (keep !== null) { S.color = keep; keep = null; dirty = true; } };
+  });
+}
+
+/* ---------- guias de área segura (onde o Reels/TikTok põem botões e textos) ---------- */
+function drawGuides(W, H) {
+  if (!cfg.guides || exporting) return;
+  const k = Math.min(W, H) / 1080;
+  ctx.save(); ctx.fillStyle = 'rgba(255,60,60,.16)'; ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 2 * k + 1; ctx.setLineDash([12 * k + 2, 8 * k + 2]);
+  const top = H * 0.11, bot = H * 0.22, right = W * 0.15;
+  ctx.fillRect(0, 0, W, top); ctx.fillRect(0, H - bot, W, bot); ctx.fillRect(W - right, top, right, H - top - bot);
+  ctx.strokeRect(W * 0.05, top, W * 0.8, H - top - bot);
+  ctx.setLineDash([]); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = `700 ${26 * k}px ${SANS}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('área coberta pelo app (perfil, legenda, botões)', W / 2, H - bot / 2); ctx.fillText('área coberta pelo app', W / 2, top / 2);
+  ctx.restore();
+}
 
 /* ---------- molduras ---------- */
 const FRAMES = {
@@ -2583,6 +2701,7 @@ function draw(paint) {
     const dx = cx - (cx - x0) * z, dy = cy - (cy - y0) * z, dw = S.vw * s0 * z, dh = S.vh * s0 * z;
     const src = (x, y) => paint ? paint(ctx, dx + x, dy + y, dw, dh) : ctx.drawImage(video, dx + x, dy + y, dw, dh);
     ctx.save();
+    const cf = colorFilter(); if (cf) ctx.filter = cf;
     if (f.rot) { ctx.translate(W / 2, H / 2); ctx.rotate(f.rot); ctx.translate(-W / 2, -H / 2); }
     if (f.tx || f.ty) {
       // o quadro "dá a volta" para não aparecer fundo preto no movimento
@@ -2604,6 +2723,7 @@ function draw(paint) {
     }
     ctx.restore();
     if (f.blur > 0.5) softBlur(f.blur * 1080 / W);
+    colorPass(W, H);
   }
   if (ov) { ctx.globalAlpha = clamp(ov[1], 0, 1); ctx.fillStyle = ov[0]; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
   drawImgs(W, H, o);
@@ -2614,6 +2734,7 @@ function draw(paint) {
   drawCaps(ctx, W, H, o);
   drawTexts(ctx, W, H, o);
   drawLogo(ctx, W, H, o);
+  drawGuides(W, H);
 }
 
 /* ---------- reprodução ---------- */
@@ -2692,10 +2813,10 @@ function buildTimeline() {
     const el = document.createElement('div'); el.className = 'tbar' + (t.kind === 'lt' ? ' lt' : t.kind === 'fx' ? ' fx' : t.kind === 'img' ? ' img' : t.kind === 'aud' ? ' aud' : ''); el.dataset.id = t.id; el.textContent = t.text.replace(/\n/g, ' ');
     el.style.left = t.t0 * PPS + 'px'; el.style.width = Math.max(14, (Math.min(t.t1, total) - t.t0) * PPS) + 'px'; frag.appendChild(el);
   }
-  if (S.caps.on) for (const g of groups) {
-    const el = document.createElement('div'); el.className = 'cap'; el.textContent = g.ws.map(x => x.text).join(' ');
+  if (S.caps.on) groups.forEach((g, gi2) => {
+    const el = document.createElement('div'); el.className = 'cap'; el.dataset.gi = gi2; el.textContent = g.ws.map(x => x.text).join(' ');
     el.style.left = g.o0 * PPS + 'px'; el.style.width = Math.max(4, (g.o1 - g.o0) * PPS - 2) + 'px'; frag.appendChild(el);
-  }
+  });
   S.segs.forEach((g, i) => {
     const el = document.createElement('div'); el.className = 'seg' + (i === sel ? ' sel' : ''); el.dataset.i = i;
     const w = (g.e - g.s) * PPS; el.style.left = offs[i] * PPS + 1 + 'px'; el.style.width = Math.max(2, w - 2) + 'px';
@@ -2876,7 +2997,9 @@ function openCaps(tab = 'style') {
   if (tab === 'custom') body = `<p class="note">Dica: arraste a legenda no próprio vídeo para mudar de lugar.</p>
       <div class="row">${[['Em cima', 0.16], ['No meio', 0.5], ['Embaixo', 0.84]].map(([n, v]) => `<button class="chip${Math.abs(S.caps.y - v) < 0.03 ? ' on' : ''}" data-cpos="${v}">${n}</button>`).join('')}</div>
       ${range('cSize', 'Tamanho', 36, 110, 2, S.caps.size)}${range('cY', 'Altura na tela', 0.08, 0.94, 0.01, S.caps.y)}
-      ${range('cN', 'Palavras por vez (0 = automático)', 0, 7, 1, S.caps.n)}<label class="fld">Cor de destaque${sws(S.caps.color)}</label>
+      ${range('cN', 'Palavras por vez (0 = automático)', 0, 7, 1, S.caps.n)}
+      ${range('cOff', 'Sincronia: adiantar (−) ou atrasar (+) todas as legendas, em segundos', -1, 1, 0.05, S.caps.off || 0)}
+      <p class="note">Para acertar uma frase só, arraste o bloco verde dela na linha do tempo (as pontas encurtam ou esticam).</p><label class="fld">Cor de destaque${sws(S.caps.color)}</label>
       <button class="btn ghost wide" id="cRedo">Refazer transcrição</button>`;
   if (tab === 'edit') body = (groups.length ? `<div class="row"><button class="chip" id="cAi">✨ Revisar com IA</button><button class="chip" id="cDict">📖 Dicionário (${dict().length})</button></div>
       <label class="tog">Revisar com IA sempre que transcrever<input type="checkbox" id="cAiAuto"${cfg.aiCaps ? ' checked' : ''}></label>
@@ -2885,11 +3008,11 @@ function openCaps(tab = 'style') {
   sheet('Legendas', tabs + body, b => {
     on(b, '[data-tab]', 'click', el => openCaps(el.dataset.tab));
     on(b, '[data-sty]', 'click', el => { if (el.dataset.sty) { S.caps.on = true; S.caps.style = el.dataset.sty; } else S.caps.on = false; commit(); openCaps('style'); });
-    on(b, '#cSize,#cY,#cN', 'input', el => {
-      S.caps[{ cSize: 'size', cY: 'y', cN: 'n' }[el.id]] = +el.value; b.querySelector('#' + el.id + 'V').textContent = el.value;
-      if (el.id === 'cN') buildGroups(); dirty = true;
+    on(b, '#cSize,#cY,#cN,#cOff', 'input', el => {
+      S.caps[{ cSize: 'size', cY: 'y', cN: 'n', cOff: 'off' }[el.id]] = +el.value; b.querySelector('#' + el.id + 'V').textContent = el.value;
+      if (el.id === 'cN' || el.id === 'cOff') buildGroups(); dirty = true;
     });
-    on(b, '#cSize,#cY,#cN', 'change', () => commit());
+    on(b, '#cSize,#cY,#cN,#cOff', 'change', () => commit());
     on(b, '[data-cpos]', 'click', el => { S.caps.y = +el.dataset.cpos; commit(); openCaps('custom'); });
     on(b, '.sw', 'click', el => { S.caps.color = el.dataset.c; commit(); openCaps('custom'); });
     on(b, '#cRedo', 'click', () => { S.words = null; S.caps.on = false; commit(); openCaps(); });
@@ -2974,7 +3097,12 @@ function openZoom() {
 
 function openFmt() {
   sheet('Formato', `<div class="row">${Object.entries(FORMATS).map(([k, v]) => `<button class="chip${S.fmt === k ? ' on' : ''}" data-f="${k}">${v[0]}</button>`).join('')}</div>
-    <p>O vídeo preenche o quadro; o que sobrar nas bordas é cortado.</p>`, b => on(b, '[data-f]', 'click', el => { S.fmt = el.dataset.f; commit(); openFmt(); }));
+    <p>O vídeo preenche o quadro; o que sobrar nas bordas é cortado.</p>
+    <label class="tog">Mostrar guias de área segura (Reels/TikTok)<input type="checkbox" id="fGd"${cfg.guides ? ' checked' : ''}></label>
+    <p class="note">As guias mostram onde o Instagram e o TikTok colocam botões e textos por cima do vídeo. Elas não saem no vídeo exportado.</p>`, b => {
+    on(b, '[data-f]', 'click', el => { S.fmt = el.dataset.f; commit(); openFmt(); });
+    b.querySelector('#fGd').onchange = e => { cfg.guides = e.target.checked; saveCfg(); dirty = true; };
+  });
 }
 
 function openMagic() {
@@ -3298,7 +3426,7 @@ async function loadInner(raw, proj) {
   if (!isFinite(S.dur) || !S.vw) { idle(); return toast('Este arquivo não tem vídeo legível.', 5000); }
   S.segs = [{ s: 0, e: S.dur, tr: '' }]; S.words = null; S.texts = []; S.caps.on = false; S.zoom.on = false; S.fmt = 'orig';
   S.frame = { on: false, style: cfg.frStyle || 'jornal', color: cfg.frColor || '#e11d2a', text: '', tag: 'URGENTE' };
-  S.vidVol = 1;
+  S.vidVol = 1; S.color = null;
   hist = []; hi = -1; sel = -1; curSeg = 0; curOut = 0; thumbs = []; thumbN = 0; playing = false; aiHist = [];
   let pos = 0;
   if (proj) {
@@ -3317,7 +3445,7 @@ async function loadInner(raw, proj) {
 $('#bPlay').innerHTML = ICON.play; $('#bUndo').innerHTML = ICON.undo; $('#bRedo').innerHTML = ICON.redo;
 $('#bHome').innerHTML = ICON.home; $('#shClose').innerHTML = ICON.close; $('#bMagic').innerHTML = ICON.magic;
 $('#tools').innerHTML = TOOLS.map(([k, n]) => `<button data-tool="${k}">${ICON[k]}<span>${n}</span></button>`).join('');
-const ACT = { limpo: openLimpo, pausas: openPausas, legendas: () => openCaps(), texto: () => openText(), trans: openTrans, zoom: openZoom, marca: openMarca, tarja: () => openLT(), moldura: openFrame, motion: () => openMotion(), imagem: () => openImg(), audio: () => openAudio(), ia: openAI, dividir: splitHere, excluir: deleteSeg };
+const ACT = { limpo: openLimpo, pausas: openPausas, legendas: () => openCaps(), texto: () => openText(), trans: openTrans, cor: openColor, zoom: openZoom, marca: openMarca, tarja: () => openLT(), moldura: openFrame, motion: () => openMotion(), imagem: () => openImg(), audio: () => openAudio(), ia: openAI, dividir: splitHere, excluir: deleteSeg };
 // mostra que a barra de ferramentas desliza para o lado
 function nudgeTools() { const t = $('#tools'); setTimeout(() => { t.scrollTo({ left: 140, behavior: 'smooth' }); setTimeout(() => t.scrollTo({ left: 0, behavior: 'smooth' }), 700); }, 900); }
 $('#tools').addEventListener('scroll', e => e.target.classList.toggle('end', e.target.scrollLeft + e.target.clientWidth >= e.target.scrollWidth - 4), { passive: true });
